@@ -1,0 +1,23 @@
+# Python virtual environment
+.venv/
+
+# Python cache
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Build files
+build/
+dist/
+
+# Private experimental data
+data/private/
+outputs/
+projects/
+
+# Local settings
+.vscode/
+.env
+
+# Windows temporary files
+Thumbs.db
