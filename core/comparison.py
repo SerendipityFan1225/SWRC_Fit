@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from numbers import Integral
+from collections.abc import Mapping
 
 import numpy as np
 
@@ -303,6 +304,7 @@ def compare_models(
     n_starts=12,
     random_seed=42,
     rank_by="AICc",
+    parameter_settings=None,
 ):
     """
     对同一组实验数据执行多模型拟合。
@@ -409,6 +411,13 @@ def compare_models(
             "存在重复选择的模型。"
         )
 
+    # Settings are keyed by model ID, then by physical parameter name.
+    if parameter_settings is not None:
+        if not isinstance(parameter_settings, Mapping):
+            raise ValueError("多模型参数设置必须为字典。")
+        if set(parameter_settings) - set(normalized_ids):
+            raise ValueError("存在未参与比较的模型参数设置。")
+
     # 提前验证所有模型是否已注册
 
     selected_models = []
@@ -443,6 +452,10 @@ def compare_models(
 
         try:
 
+            options = {}
+            if parameter_settings is not None and model_id in parameter_settings:
+                options["parameter_settings"] = parameter_settings[model_id]
+
             result = fit_model(
 
                 model_id,
@@ -454,6 +467,7 @@ def compare_models(
                 n_starts=n_starts,
 
                 random_seed=random_seed,
+                **options,
             )
 
             if result.success:

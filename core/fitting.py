@@ -1,12 +1,13 @@
 """SWRC 多模型统一参数拟合引擎。"""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from scipy.optimize import least_squares
 
 from models import registry
 from .evaluation import calculate_metrics
+from .parameters import build_parameter_space
 
 
 @dataclass
@@ -36,6 +37,9 @@ class FitResult:
     nfev: int
     warnings: list[str]
 
+    fixed_parameters: dict = field(default_factory=dict)
+    free_parameter_names: tuple[str, ...] = ()
+
 
 def fit_model(
     model_id,
@@ -44,6 +48,8 @@ def fit_model(
     n_starts=12,
     random_seed=42,
     max_nfev=2000,
+    *,
+    parameter_settings=None,
 ):
     """使用多初始值 TRF 算法进行模型拟合。"""
 
@@ -83,9 +89,15 @@ def fit_model(
 
     # 3. 获取模型优化空间
 
-    x0, lower, upper, decode = model.fit_space(
-        suction, theta
-    )
+    fixed_parameters = {}
+    free_names = tuple(spec.name for spec in model.parameter_specs)
+    if parameter_settings is None:
+        x0, lower, upper, decode = model.fit_space(suction, theta)
+    else:
+        space = build_parameter_space(model, suction, theta, parameter_settings)
+        x0, lower, upper, decode = space.x0, space.lower, space.upper, space.decode
+        fixed_parameters = dict(space.fixed_parameters)
+        free_names = space.free_names
 
     n_params = len(x0)
 
@@ -95,9 +107,28 @@ def fit_model(
     if np.unique(suction).size < n_params:
         raise ValueError("独立吸力水平数量不足。")
 
-    if np.ptp(theta) == 0:
+    if n_params > 0 and np.ptp(theta) == 0:
         raise ValueError(
             "含水率完全相同，无法有效拟合。"
+        )
+
+    # All parameters are fixed: evaluate directly, without calling TRF.
+    if n_params == 0:
+        params = decode(x0)
+        predicted = model.evaluate(suction, params)
+        metrics = calculate_metrics(theta, predicted, 0)
+        warnings = ["所有模型参数均已固定，仅进行曲线计算。"]
+        if metrics["AICc"] is None:
+            warnings.append("当前数据条件下 AICc 无法有效计算。")
+        return FitResult(
+            model_id=model.model_id, model_name=model.name,
+            model_version=model.version, parameters=params, metrics=metrics,
+            suction=suction.copy(), observed=theta.copy(), predicted=predicted,
+            residuals=predicted - theta, algorithm="Fixed parameters (evaluation)",
+            success=True, message="参数已固定，无需优化。", n_starts=0,
+            converged_starts=0, random_seed=random_seed, nfev=0,
+            warnings=warnings, fixed_parameters=fixed_parameters,
+            free_parameter_names=free_names,
         )
 
     # 4. 定义残差函数
@@ -249,4 +280,6 @@ def fit_model(
 
         nfev=int(best_result.nfev),
         warnings=warnings,
+        fixed_parameters=fixed_parameters,
+        free_parameter_names=free_names,
     )
