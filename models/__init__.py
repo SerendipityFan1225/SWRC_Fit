@@ -6,9 +6,11 @@ from .vg5 import VG5Model
 from .bc import BCModel
 from .gardner import GardnerModel
 from .kosugi import KosugiModel
+from .fx import FXModel
 
 registry.register(VG4Model())
 registry.register(VG5Model())
 registry.register(BCModel())
 registry.register(GardnerModel())
 registry.register(KosugiModel())
+registry.register(FXModel())
