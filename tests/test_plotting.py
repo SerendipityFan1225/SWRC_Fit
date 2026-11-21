@@ -120,7 +120,7 @@ class PlottingTests(unittest.TestCase):
             plot_swrc(self.c, model_ids=["missing"])
 
     def test_files_and_backend(self):
-        backend = get_backend()
+        backend = get_backend(auto_select=False)
         fig = plot_swrc(self.c, model_ids=["vg4"])
         with TemporaryDirectory() as directory:
             for ext in ("png","svg","pdf","tiff"):
@@ -128,7 +128,7 @@ class PlottingTests(unittest.TestCase):
                 self.assertGreater(path.stat().st_size, 100)
             with self.assertRaises(ValueError):
                 save_figure(fig, Path(directory)/"figure.txt")
-        self.assertEqual(get_backend(), backend)
+        self.assertEqual(get_backend(auto_select=False), backend)
 
     def test_no_data_mutation(self):
         h, theta = self.c.data.suction_kpa.copy(), self.c.data.theta.copy()
