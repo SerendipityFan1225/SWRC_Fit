@@ -115,3 +115,43 @@ class VG4Model(SWRCModel):
             "alpha": alpha,
             "n": 1.5,
         }
+
+    def fit_space(self, suction, theta):
+        """VG4 模型的有约束优化空间。"""
+
+        p = self.initial_guess(suction, theta)
+
+        x0 = np.array([
+            p["theta_s"],
+            p["theta_r"] / p["theta_s"],
+            np.log(p["alpha"]),
+            np.log(p["n"] - 1.0),
+        ])
+
+        lower = np.array([
+            1e-8,
+            0.0,
+            np.log(1e-12),
+            np.log(1e-6),
+        ])
+
+        upper = np.array([
+            1.0,
+            1.0 - 1e-8,
+            np.log(1e6),
+            np.log(99.0),
+        ])
+
+        x0 = np.clip(x0, lower, upper)
+
+        def decode(x):
+            theta_s = float(x[0])
+
+            return {
+                "theta_s": theta_s,
+                "theta_r": float(theta_s * x[1]),
+                "alpha": float(np.exp(x[2])),
+                "n": float(1.0 + np.exp(x[3])),
+            }
+
+        return x0, lower, upper, decode

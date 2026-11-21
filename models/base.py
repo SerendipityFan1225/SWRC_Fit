@@ -76,3 +76,16 @@ class SWRCModel(ABC):
     def initial_guess(self, suction, theta):
         """根据试验数据生成参数初始值。"""
         raise NotImplementedError
+
+    @abstractmethod
+    def fit_space(self, suction, theta):
+        """
+        定义优化变量、初始值、上下限及参数转换函数。
+
+        返回：
+        x0: 优化变量初始值
+        lower: 优化变量下限
+        upper: 优化变量上限
+        decode: 优化变量到物理参数的转换函数
+        """
+        raise NotImplementedError
