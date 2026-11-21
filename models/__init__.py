@@ -4,7 +4,9 @@ from .registry import registry
 from .vg4 import VG4Model
 from .vg5 import VG5Model
 from .bc import BCModel
+from .gardner import GardnerModel
 
 registry.register(VG4Model())
 registry.register(VG5Model())
 registry.register(BCModel())
+registry.register(GardnerModel())
