@@ -7,6 +7,7 @@ from .bc import BCModel
 from .gardner import GardnerModel
 from .kosugi import KosugiModel
 from .fx import FXModel
+from .tw import TWModel
 
 registry.register(VG4Model())
 registry.register(VG5Model())
@@ -14,3 +15,4 @@ registry.register(BCModel())
 registry.register(GardnerModel())
 registry.register(KosugiModel())
 registry.register(FXModel())
+registry.register(TWModel())
