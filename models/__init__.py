@@ -10,6 +10,7 @@ from .fx import FXModel
 from .tw import TWModel
 from .rn import RNModel
 from .durner import DurnerModel
+from .seki import SekiModel
 
 registry.register(VG4Model())
 registry.register(VG5Model())
@@ -20,3 +21,4 @@ registry.register(FXModel())
 registry.register(TWModel())
 registry.register(RNModel())
 registry.register(DurnerModel())
+registry.register(SekiModel())
