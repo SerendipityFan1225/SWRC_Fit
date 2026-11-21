@@ -9,6 +9,7 @@ from .kosugi import KosugiModel
 from .fx import FXModel
 from .tw import TWModel
 from .rn import RNModel
+from .durner import DurnerModel
 
 registry.register(VG4Model())
 registry.register(VG5Model())
@@ -18,3 +19,4 @@ registry.register(KosugiModel())
 registry.register(FXModel())
 registry.register(TWModel())
 registry.register(RNModel())
+registry.register(DurnerModel())
