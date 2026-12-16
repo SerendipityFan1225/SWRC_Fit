@@ -65,7 +65,7 @@ class VG4Model(SWRCModel):
 
         m = 1.0 - 1.0 / n
 
-        # 对数形式提高宽吸力范围内的数值稳定性
+        # 宽吸力范围用对数形式坐标系
         with np.errstate(divide="ignore"):
             log_x = np.log(alpha) + np.log(suction)
 

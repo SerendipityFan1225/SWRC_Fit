@@ -28,11 +28,13 @@ class FitThread(QThread):
     completed = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, data, ids, settings, starts, seed, rank, parent=None):
+    def __init__(self, data, ids, settings, starts, seed, rank,
+                 optimizer="multi_start_trf", de_options=None, trf_options=None, parent=None):
         super().__init__(parent)
         self.args = (data, ids)
         self.kwargs = dict(parameter_settings=settings or None, n_starts=starts,
-                           random_seed=seed, rank_by=rank)
+                           random_seed=seed, rank_by=rank, optimizer=optimizer,
+                           de_options=de_options, trf_options=trf_options)
 
     def run(self):
         try:
@@ -132,10 +134,20 @@ class MainWindow(QMainWindow):
         reset = QPushButton("恢复当前模型默认参数"); layout.addWidget(reset)
         reset.clicked.connect(self._reset_parameters)
         box = QGroupBox("4  拟合与评价"); form = QFormLayout(box); side.addWidget(box)
+        self.optimizer = QComboBox()
+        add_options(self.optimizer, [("Multi-start TRF（原有）", "multi_start_trf"),
+                                     ("DE + TRF（全局—局部）", "de_trf")])
         self.starts = QSpinBox(); self.starts.setRange(1, 1000); self.starts.setValue(12)
+        self.de_popsize = QSpinBox(); self.de_popsize.setRange(4, 100); self.de_popsize.setValue(10)
+        self.de_maxiter = QSpinBox(); self.de_maxiter.setRange(1, 10000); self.de_maxiter.setValue(200)
         self.seed = QSpinBox(); self.seed.setRange(0, 2147483647); self.seed.setValue(42)
         self.rank = QComboBox(); add_options(self.rank, [(k,k) for k in RANKING_METRICS]); set_choice(self.rank,"AICc")
-        form.addRow("多起点次数", self.starts); form.addRow("随机种子", self.seed); form.addRow("排名指标",self.rank)
+        form.addRow("优化算法", self.optimizer)
+        form.addRow("多起点次数", self.starts)
+        form.addRow("DE 种群倍率", self.de_popsize)
+        form.addRow("DE 最大迭代", self.de_maxiter)
+        form.addRow("随机种子", self.seed)
+        form.addRow("排名指标",self.rank)
         self.fit_button = QPushButton("开始拟合 / 模型比较"); self.fit_button.setMinimumHeight(38)
         self.fit_button.setStyleSheet("QPushButton {font-weight:bold; background:#176d82; color:white; border-radius:5px;} QPushButton:disabled {background:#9ba9ac;}")
         # The primary action remains visible independently of the scroll position.
@@ -185,6 +197,8 @@ class MainWindow(QMainWindow):
         self.fit_button.clicked.connect(self.start_fit)
         self.models.itemChanged.connect(self._invalidate)
         self.starts.valueChanged.connect(self._invalidate); self.seed.valueChanged.connect(self._invalidate)
+        self.de_popsize.valueChanged.connect(self._invalidate); self.de_maxiter.valueChanged.connect(self._invalidate)
+        self.optimizer.currentIndexChanged.connect(self._optimizer_changed)
         self.editor_model.currentIndexChanged.connect(self._populate_editor)
         self.editor.cellChanged.connect(self._edit_changed)
         self.editor.currentCellChanged.connect(self._parameter_selected)
@@ -192,11 +206,25 @@ class MainWindow(QMainWindow):
         self.chart.currentIndexChanged.connect(self.refresh_plot)
         for control in (self.lang,self.scale,self.axis,self.unit,self.theta_unit):
             control.currentIndexChanged.connect(self._plot_changed)
+        self._update_optimizer_controls()
         self._enable()
+
+    def _update_optimizer_controls(self):
+        is_trf = self.optimizer.currentData() == "multi_start_trf"
+        self.starts.setEnabled(is_trf)
+        self.de_popsize.setEnabled(not is_trf)
+        self.de_maxiter.setEnabled(not is_trf)
+
+    def _optimizer_changed(self, *args):
+        self._update_optimizer_controls()
+        self._invalidate()
 
     def _enable(self):
         busy = self.worker is not None
         self.sidebar.setEnabled(not busy); self.rank.setEnabled(not busy)
+        self._update_optimizer_controls()
+        if busy:
+            self.starts.setEnabled(False); self.de_popsize.setEnabled(False); self.de_maxiter.setEnabled(False)
         self.fit_button.setEnabled(not busy and self.data is not None and bool(self.selected_ids()))
         self.fit_button.setText("正在拟合，请稍候…" if busy else "开始拟合 / 模型比较")
         self.selected_label.setText(f"已选 {len(self.selected_ids())}/{self.models.count()} 种模型")
@@ -322,7 +350,11 @@ class MainWindow(QMainWindow):
             for model_id, controls in settings.items():
                 describe_parameters(model_id,self.data.suction_kpa,self.data.theta,controls)
         except Exception as exc: self._error("参数设置无效",exc); return
-        self.worker = FitThread(self.data,ids,settings,self.starts.value(),self.seed.value(),self.rank.currentData(),self)
+        optimizer = self.optimizer.currentData()
+        de_options = {"popsize": self.de_popsize.value(), "maxiter": self.de_maxiter.value()} if optimizer == "de_trf" else None
+        trf_options = {"max_nfev": 3000} if optimizer == "de_trf" else None
+        self.worker = FitThread(self.data,ids,settings,self.starts.value(),self.seed.value(),
+                                self.rank.currentData(),optimizer,de_options,trf_options,self)
         self.worker.completed.connect(self._fit_completed); self.worker.failed.connect(self._fit_failed)
         self.worker.finished.connect(self._fit_finished)
         self._enable(); self.statusBar().showMessage("正在后台拟合，请稍候……"); self.worker.start()
@@ -359,7 +391,24 @@ class MainWindow(QMainWindow):
                               "`ftol` termination condition is satisfied.":"目标函数收敛 (ftol)",
                               "`xtol` termination condition is satisfied.":"参数变化量收敛 (xtol)",
                               "Both `ftol` and `xtol` termination conditions are satisfied.":"目标函数与参数变化量收敛 (ftol / xtol)"}.get(message,message)
-                diagnostics.append(f"{e.model_id.upper()}：{translated}；收敛起点 {e.result.converged_starts}/{e.result.n_starts}")
+                diagnostics.append(f"{e.model_id.upper()}：{e.result.algorithm}；{translated}")
+                if e.result.de_success is not None:
+                    diagnostics.append(
+                        f"  DE：{'收敛' if e.result.de_success else '达到迭代上限/未收敛'}；"
+                        f"迭代 {e.result.de_nit}；函数评估 {e.result.de_nfev}；"
+                        f"DE 最优 SSE {fmt(e.result.de_best_sse)}"
+                    )
+                if e.result.algorithm == "DE + TRF":
+                    diagnostics.append(
+                        f"  TRF：{'收敛' if e.result.trf_success else '未收敛'}；"
+                        f"函数评估 {e.result.trf_nfev}；最终采用："
+                        f"{e.result.optimizer_options.get('selected_stage', 'DE/TRF 比较')}"
+                    )
+                elif e.result.algorithm == "Multi-start TRF":
+                    diagnostics.append(
+                        f"  TRF：收敛起点 {e.result.converged_starts}/{e.result.n_starts}；"
+                        f"最佳起点函数评估 {e.result.trf_nfev}"
+                    )
                 diagnostics.extend(f"  {w}" for w in e.result.warnings)
                 n = e.result.metrics.get('N'); p = e.result.metrics.get('n_params')
                 if e.result.metrics.get('AICc') is None and n is not None and p is not None and n <= p+2:
@@ -440,7 +489,10 @@ class MainWindow(QMainWindow):
             ids = {e.model_id for e in project.comparison.entries} or set(project.parameter_settings) or set(DEFAULT_MODEL_IDS)
             for i in range(self.models.count()):
                 item = self.models.item(i); item.setCheckState(Qt.CheckState.Checked if item.data(Qt.ItemDataRole.UserRole) in ids else Qt.CheckState.Unchecked)
-            self.starts.setValue(project.comparison.n_starts); self.seed.setValue(project.comparison.random_seed)
+            self.starts.setValue(max(1, project.comparison.n_starts)); self.seed.setValue(project.comparison.random_seed)
+            set_choice(self.optimizer, project.comparison.optimizer)
+            self.de_popsize.setValue(int(project.comparison.de_options.get("popsize", 10)))
+            self.de_maxiter.setValue(int(project.comparison.de_options.get("maxiter", 200)))
             set_choice(self.rank,project.comparison.ranking_metric)
             for control, value in [(self.lang,self.options.language),(self.scale,self.options.suction_scale),
                  (self.axis,self.options.suction_axis),(self.unit,self.options.suction_unit),(self.theta_unit,self.options.theta_unit)]: set_choice(control,value)
@@ -458,7 +510,13 @@ class MainWindow(QMainWindow):
         ids = self.selected_ids()
         if not ids: raise ValueError("至少选择一个模型后保存项目。")
         settings = self.settings(DEFAULT_MODEL_IDS)
-        c = self.comparison or ComparisonResult(self.data,(),self.rank.currentData(),self.starts.value(),self.seed.value())
+        optimizer = self.optimizer.currentData()
+        de_options = {"popsize": self.de_popsize.value(), "maxiter": self.de_maxiter.value()} if optimizer == "de_trf" else {}
+        trf_options = {"max_nfev": 3000} if optimizer == "de_trf" else {"max_nfev": 2000}
+        c = self.comparison or ComparisonResult(
+            self.data, (), self.rank.currentData(), self.starts.value(), self.seed.value(),
+            optimizer=optimizer, de_options=de_options, trf_options=trf_options,
+        )
         if not c.entries: settings = {k:settings.get(k,{}) for k in ids}
         save_project(c,path,name=self.project_name,notes=self.project_notes,parameter_settings=settings,
                      plot_options=self.plot_options(),overwrite=overwrite)
@@ -530,7 +588,8 @@ def smoke_test(window, app):
     controls = window.settings(window.selected_ids())
     from PySide6.QtCore import QEventLoop
     loop = QEventLoop()
-    worker = FitThread(data,window.selected_ids(),controls,12,42,"AICc",window)
+    worker = FitThread(data,window.selected_ids(),controls,12,42,"AICc",
+                       "multi_start_trf",None,None,window)
     worker.completed.connect(window._fit_completed)
     errors = []
     worker.failed.connect(errors.append)

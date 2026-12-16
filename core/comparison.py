@@ -1,6 +1,6 @@
 """SWRC Fit 多模型拟合与评价比较模块。"""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from numbers import Integral
 from collections.abc import Mapping
 
@@ -9,6 +9,7 @@ import numpy as np
 from models import registry
 from core.data_io import SWRCData
 from core.fitting import fit_model, FitResult
+from core.optimizers import normalize_de_options, normalize_optimizer_name, normalize_trf_options
 
 
 # 1. 默认参与比较的十种模型
@@ -126,6 +127,9 @@ class ComparisonResult:
     n_starts: int
 
     random_seed: int
+    optimizer: str = "multi_start_trf"
+    de_options: dict = field(default_factory=dict)
+    trf_options: dict = field(default_factory=dict)
 
     @property
     def n_models(self):
@@ -305,6 +309,9 @@ def compare_models(
     random_seed=42,
     rank_by="AICc",
     parameter_settings=None,
+    optimizer="multi_start_trf",
+    de_options=None,
+    trf_options=None,
 ):
     """
     对同一组实验数据执行多模型拟合。
@@ -368,6 +375,10 @@ def compare_models(
     n_starts = int(n_starts)
 
     random_seed = int(random_seed)
+    optimizer = normalize_optimizer_name(optimizer)
+    de_settings = normalize_de_options(de_options) if optimizer in ("de", "de_trf") else {}
+    default_trf_nfev = 3000 if optimizer == "de_trf" else 2000
+    trf_settings = normalize_trf_options(trf_options, default_max_nfev=default_trf_nfev)
 
     # 确定参与比较的模型
 
@@ -467,6 +478,9 @@ def compare_models(
                 n_starts=n_starts,
 
                 random_seed=random_seed,
+                optimizer=optimizer,
+                de_options=de_settings,
+                trf_options=trf_settings,
                 **options,
             )
 
@@ -529,4 +543,7 @@ def compare_models(
         n_starts=n_starts,
 
         random_seed=random_seed,
+        optimizer=optimizer,
+        de_options=de_settings,
+        trf_options=trf_settings,
     )
