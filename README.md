@@ -25,7 +25,7 @@ SWRC Fit 是基于 Python 和 PySide6 开发的土水特征曲线多模型拟合
 | Item / 项目 | Description / 说明 |
 |---|---|
 | Software / 软件名称 | SWRC Fit |
-| Current Public Release / 当前公开版本 | v0.1.0 |
+| Current Public Release / 当前公开版本 | v0.2.0 |
 | Application / 应用领域 | Geotechnical Engineering, Unsaturated Soil Mechanics, Soil Physics |
 | Programming Language / 编程语言 | Python |
 | GUI Framework / 图形界面 | PySide6 |
@@ -38,9 +38,9 @@ SWRC Fit 是基于 Python 和 PySide6 开发的土水特征曲线多模型拟合
 
 ### Classical SWRC Models | 经典土水特征曲线模型
 
-The current public release (v0.1.0) includes ten classical soil-water retention models.
+The current public release (v0.2.0) includes ten classical soil-water retention models.
 
-当前公开版本 v0.1.0 包含以下十种经典土水特征曲线模型。
+当前公开版本 v0.2.0 包含以下十种经典土水特征曲线模型。
 
 | ID | Model | 模型名称 |
 |---|---|---|
@@ -93,12 +93,15 @@ The availability of each model depends on the installed software version.
 - Parameter bounds and constraints.
 - Fixed parameter settings.
 - Multi-start optimization.
+- Differential Evolution (DE) global optimization (v0.2.0).
+- Differential Evolution and Trust Region Reflective (DE–TRF) hybrid optimization (v0.2.0).
+- Extended optimization diagnostics (v0.2.0).
 
-支持非线性最小二乘拟合、单模型及多模型拟合、参数初值设置、参数上下限约束、固定参数及多起点优化。
+支持非线性最小二乘拟合、单模型及多模型拟合、参数初值设置、参数上下限约束、固定参数及多起点优化。v0.2.0 新增差分进化（DE）全局优化、差分进化与信赖域反射（DE–TRF）混合优化及扩展优化诊断功能。
 
 Additional optimization algorithms, robust loss functions, and weighted least-squares methods have been implemented in later local versions.
 
-更多全局优化算法、鲁棒损失函数及加权最小二乘方法已经在后续本地版本中开发，将随对应版本发布。
+更多优化算法、鲁棒损失函数及加权最小二乘方法已经在后续本地版本中开发，将随对应版本发布。
 
 ### 3.3 Model Evaluation | 模型评价
 
@@ -139,6 +142,17 @@ The Windows portable version is available from GitHub Releases.
 Windows 免安装版本可通过 GitHub Releases 下载。
 
 **[Download the Latest Release / 下载最新版本](https://github.com/SerendipityFan1225/SWRC_Fit/releases/latest)**
+
+Current public release / 当前公开版本：**v0.2.0**
+
+- [Windows x64 portable ZIP / Windows x64 免安装压缩包](https://github.com/SerendipityFan1225/SWRC_Fit/releases/download/v0.2.0/SWRC_Fit_v0.2.0_Windows_x64.zip)
+- [v0.2.0 Release Notes / v0.2.0 版本说明](https://github.com/SerendipityFan1225/SWRC_Fit/releases/tag/v0.2.0)
+
+SHA256 (v0.2.0 Windows x64 ZIP):
+
+```text
+7ceab975fc27c9d22261b92dc763d8808905edbab85241dfbd16be39e138d2c3
+```
 
 ### Installation Instructions | 使用方法
 
@@ -247,7 +261,20 @@ Only versions officially published on GitHub Releases are listed in this section
 
 | Version | Status | Main Features | Download |
 |---|---|---|---|
+| v0.2.0 | Released (Latest) | DE global optimization, DE–TRF hybrid optimization, and extended optimization diagnostics | [Download](https://github.com/SerendipityFan1225/SWRC_Fit/releases/tag/v0.2.0) |
 | v0.1.0 | Released | Initial SWRC fitting platform with 10 classical models | [Download](https://github.com/SerendipityFan1225/SWRC_Fit/releases/tag/v0.1.0) |
+
+### v0.2.0 — Global–Local Hybrid Optimization | 全局–局部混合优化
+
+- Differential Evolution (DE).
+- DE–TRF hybrid optimization.
+- Extended optimization diagnostics.
+
+差分进化全局优化与信赖域反射局部优化相结合的混合拟合算法。
+
+Automated tests, application operation, result export, and installation-free Windows package download and execution have been verified.
+
+已完成自动化测试、软件运行、结果导出及 Windows 免安装版本下载运行验收。
 
 For the complete release history, please visit:
 
@@ -263,21 +290,12 @@ The following versions have been developed locally but have not yet been officia
 
 | Version | Main Development | Status |
 |---|---|---|
-| v0.2.0 | Differential Evolution and Trust Region Reflective hybrid optimization (DE–TRF) | Pending Release |
 | v0.3.0 | Robust loss functions and weighted least squares (WLS) | Pending Release |
 | v0.3.1 | Extended global and local optimization algorithms | Windows Build Validated |
 | v0.4.0 | Extended full-range SWRC model library | Pending Release |
 | v0.5.0 | User-defined SWRC model system and GUI integration improvements | Windows Build Validated |
 
 ### Version Development Summary | 版本开发内容
-
-**v0.2.0 — Global–Local Hybrid Optimization**
-
-- Differential Evolution (DE).
-- DE–TRF hybrid optimization.
-- Extended optimization diagnostics.
-
-差分进化全局优化与信赖域反射局部优化相结合的混合拟合算法。
 
 **v0.3.0 — Robust Optimization and Weighted Least Squares**
 
@@ -426,9 +444,11 @@ If SWRC Fit is used in academic research, please acknowledge the software and sp
 
 如果在科研工作或学术论文中使用 SWRC Fit，请注明软件名称、使用版本及项目地址。
 
-Suggested software reference:
+Suggested software reference (v0.2.0 example; replace the version with the version actually used):
 
-SerendipityFan1225. SWRC Fit: Soil-Water Retention Curve Fitting and Analysis Software. Version 0.1.0. GitHub.
+建议引用格式（以 v0.2.0 为例，实际引用应注明所使用的版本）：
+
+SerendipityFan1225. SWRC Fit: Soil-Water Retention Curve Fitting and Analysis Software. Version 0.2.0. GitHub.
 
 https://github.com/SerendipityFan1225/SWRC_Fit
 
