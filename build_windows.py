@@ -10,7 +10,7 @@ import struct
 import importlib.util
 
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 ROOT = Path(__file__).resolve().parent
 
 QT_PLATFORM_NAMES = ("qwindows.dll", "qoffscreen.dll")

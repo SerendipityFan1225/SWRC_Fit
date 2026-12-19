@@ -15,12 +15,13 @@ from core.comparison import ComparisonEntry, ComparisonResult, RANKING_METRICS
 from core.data_io import SWRCData
 from core.evaluation import calculate_metrics
 from core.fitting import FitResult
+from core.optimizers import normalize_de_options, normalize_optimizer_name, normalize_trf_options
 from core.plotting import CurveStyle, PlotOptions
 from models import registry
 
 
 FORMAT = "SWRC_Fit_project"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 EXTENSION = ".swrcproj"
 MAX_BYTES = 100 * 1024 * 1024
 DATA_FIELDS = (
@@ -126,9 +127,28 @@ def _fit_payload(result):
 def _load_fit(payload, data, model_id):
     if payload is None:
         return None
-    if not isinstance(payload, dict) or set(payload) != {f.name for f in fields(FitResult)}:
+    if not isinstance(payload, dict):
         raise ValueError("Invalid fit result fields")
-    d = dict(payload)
+    all_fields = {f.name for f in fields(FitResult)}
+    added_defaults = {
+        "de_success": None,
+        "de_message": "",
+        "de_nit": 0,
+        "de_nfev": 0,
+        "de_best_sse": None,
+        "trf_success": None,
+        "trf_message": "",
+        "trf_nfev": 0,
+        "optimizer_options": {},
+    }
+    legacy_fields = all_fields - set(added_defaults)
+    if set(payload) == legacy_fields:
+        d = dict(payload)
+        d.update(added_defaults)
+    elif set(payload) == all_fields:
+        d = dict(payload)
+    else:
+        raise ValueError("Invalid fit result fields")
     if d["model_id"] != model_id:
         raise ValueError("Model ID mismatch")
     model = registry.get(model_id)
@@ -174,13 +194,28 @@ def _load_fit(payload, data, model_id):
     if type(d["success"]) is not bool or any(type(d[k]) is not int or d[k]<0 for k in
                 ("n_starts","converged_starts","random_seed","nfev")):
         raise ValueError("Invalid fit diagnostics")
+    for key in ("de_success", "trf_success"):
+        if d[key] is not None and type(d[key]) is not bool:
+            raise ValueError("Invalid optimizer stage status")
+    for key in ("de_nit", "de_nfev", "trf_nfev"):
+        if type(d[key]) is not int or d[key] < 0:
+            raise ValueError("Invalid optimizer stage count")
+    for key in ("de_message", "trf_message"):
+        if not isinstance(d[key], str):
+            raise ValueError("Invalid optimizer stage message")
+    value = d["de_best_sse"]
+    if value is not None and (type(value) not in (int, float) or not math.isfinite(value) or value < 0):
+        raise ValueError("Invalid DE best SSE")
+    if not isinstance(d["optimizer_options"], dict):
+        raise ValueError("Invalid optimizer options")
     return FitResult(**d)
 
 
 def _restore(payload):
     if not isinstance(payload,dict) or payload.get("format") != FORMAT:
         raise ValueError("Not a SWRC Fit project")
-    if type(payload.get("schema_version")) is not int or payload["schema_version"] != SCHEMA_VERSION:
+    schema_version = payload.get("schema_version")
+    if type(schema_version) is not int or schema_version not in (1, SCHEMA_VERSION):
         raise ValueError("Unsupported project schema version")
     data = _load_data(payload["data"])
     if payload["ranking_metric"] not in RANKING_METRICS:
@@ -226,8 +261,19 @@ def _restore(payload):
     for k in ("name","saved_at","notes"):
         if not isinstance(payload[k],str):
             raise ValueError(f"Invalid project {k}")
-    comparison = ComparisonResult(data,tuple(entries),payload["ranking_metric"],
-                                  payload["n_starts"],payload["random_seed"])
+    optimizer = normalize_optimizer_name(payload.get("optimizer", "multi_start_trf"))
+    raw_de_options = payload.get("de_options", {})
+    raw_trf_options = payload.get("trf_options", {})
+    de_options = normalize_de_options(raw_de_options) if optimizer in ("de", "de_trf") else {}
+    trf_options = normalize_trf_options(
+        raw_trf_options,
+        default_max_nfev=3000 if optimizer == "de_trf" else 2000,
+    )
+    comparison = ComparisonResult(
+        data, tuple(entries), payload["ranking_metric"],
+        payload["n_starts"], payload["random_seed"],
+        optimizer=optimizer, de_options=de_options, trf_options=trf_options,
+    )
     return SWRCProject(payload["name"],payload["saved_at"],comparison,settings,
                        plot_options,payload["notes"])
 
@@ -247,6 +293,9 @@ def save_project(comparison, path, *, name=None, notes="", parameter_settings=No
         "data": _data_payload(comparison.data),
         "ranking_metric": comparison.ranking_metric,
         "n_starts": comparison.n_starts, "random_seed": comparison.random_seed,
+        "optimizer": comparison.optimizer,
+        "de_options": comparison.de_options,
+        "trf_options": comparison.trf_options,
         "entries": [{"model_id":e.model_id,"model_name":e.model_name,
                      "result":_fit_payload(e.result),"error":e.error} for e in comparison.entries],
         "parameter_settings": parameter_settings if parameter_settings is not None else {},

@@ -1,4 +1,4 @@
-"""SWRC 多模型统一参数拟合引擎。"""
+"""Unified SWRC model fitting engine."""
 
 from dataclasses import dataclass, field
 
@@ -7,12 +7,19 @@ from scipy.optimize import least_squares
 
 from models import registry
 from .evaluation import calculate_metrics
+from .optimizers import (
+    normalize_de_options,
+    normalize_optimizer_name,
+    normalize_trf_options,
+    run_de,
+    run_de_trf,
+)
 from .parameters import build_parameter_space
 
 
 @dataclass
 class FitResult:
-    """统一拟合结果数据结构。"""
+    """Unified fit result, including optimizer-stage diagnostics."""
 
     model_id: str
     model_name: str
@@ -40,6 +47,79 @@ class FitResult:
     fixed_parameters: dict = field(default_factory=dict)
     free_parameter_names: tuple[str, ...] = ()
 
+    # Added in project schema v2. Defaults keep old in-memory constructors valid.
+    de_success: bool | None = None
+    de_message: str = ""
+    de_nit: int = 0
+    de_nfev: int = 0
+    de_best_sse: float | None = None
+    trf_success: bool | None = None
+    trf_message: str = ""
+    trf_nfev: int = 0
+    optimizer_options: dict = field(default_factory=dict)
+
+
+def _validate_data(suction, theta):
+    suction = np.asarray(suction, dtype=float)
+    theta = np.asarray(theta, dtype=float)
+    if (suction.ndim != 1 or theta.ndim != 1 or suction.shape != theta.shape
+            or suction.size == 0):
+        raise ValueError("吸力与含水率数据格式不正确。")
+    if not np.all(np.isfinite(suction)) or not np.all(np.isfinite(theta)):
+        raise ValueError("试验数据中存在无效数值。")
+    if np.any(suction < 0):
+        raise ValueError("吸力不能小于 0。")
+    if np.any(theta < 0) or np.any(theta > 1):
+        raise ValueError("体积含水率必须位于 0 至 1 之间。")
+    return suction, theta
+
+
+def _fit_result(model, suction, theta, params, free_names, fixed_parameters,
+                algorithm, success, message, random_seed, nfev, warnings,
+                *, n_starts=0, converged_starts=0, de_success=None,
+                de_message="", de_nit=0, de_nfev=0, de_best_sse=None,
+                trf_success=None, trf_message="", trf_nfev=0,
+                optimizer_options=None):
+    params = {name: float(value) for name, value in params.items()}
+    predicted = np.asarray(model.evaluate(suction, params), dtype=float)
+    if predicted.shape != theta.shape or not np.all(np.isfinite(predicted)):
+        raise RuntimeError("最优参数产生了无效的预测含水率。")
+    residuals = predicted - theta
+    metrics = calculate_metrics(theta, predicted, len(free_names))
+    warnings = list(warnings)
+    if metrics["AICc"] is None:
+        warnings.append("当前数据条件下 AICc 无法有效计算。")
+    return FitResult(
+        model_id=model.model_id,
+        model_name=model.name,
+        model_version=model.version,
+        parameters=dict(params),
+        metrics=metrics,
+        suction=suction.copy(),
+        observed=theta.copy(),
+        predicted=predicted,
+        residuals=residuals,
+        algorithm=algorithm,
+        success=bool(success),
+        message=str(message),
+        n_starts=int(n_starts),
+        converged_starts=int(converged_starts),
+        random_seed=int(random_seed),
+        nfev=int(nfev),
+        warnings=warnings,
+        fixed_parameters=dict(fixed_parameters),
+        free_parameter_names=tuple(free_names),
+        de_success=de_success,
+        de_message=str(de_message),
+        de_nit=int(de_nit),
+        de_nfev=int(de_nfev),
+        de_best_sse=None if de_best_sse is None else float(de_best_sse),
+        trf_success=trf_success,
+        trf_message=str(trf_message),
+        trf_nfev=int(trf_nfev),
+        optimizer_options=dict(optimizer_options or {}),
+    )
+
 
 def fit_model(
     model_id,
@@ -50,49 +130,53 @@ def fit_model(
     max_nfev=2000,
     *,
     parameter_settings=None,
+    optimizer="multi_start_trf",
+    de_options=None,
+    trf_options=None,
 ):
-    """使用多初始值 TRF 算法进行模型拟合。"""
+    """Fit one model using multi-start TRF, DE, or DE-TRF.
 
-    # 1. 从模型库读取模型
-
+    DE-based modes use the common normalized feasible parameter space so that
+    global and local stages obey the same fixed, marginal and coupled bounds.
+    The legacy multi-start TRF path remains unchanged by default.
+    """
     model = registry.get(model_id)
+    suction, theta = _validate_data(suction, theta)
 
-    suction = np.asarray(suction, dtype=float)
-    theta = np.asarray(theta, dtype=float)
+    if isinstance(n_starts, (bool, np.bool_)) or not isinstance(n_starts, (int, np.integer)) or n_starts < 1:
+        raise ValueError("优化次数设置必须为正整数。")
+    if isinstance(random_seed, (bool, np.bool_)) or not isinstance(random_seed, (int, np.integer)) or random_seed < 0:
+        raise ValueError("random_seed 必须为非负整数。")
+    if isinstance(max_nfev, (bool, np.bool_)) or not isinstance(max_nfev, (int, np.integer)) or max_nfev < 1:
+        raise ValueError("max_nfev 必须为正整数。")
 
-    # 2. 检查试验数据
+    optimizer = normalize_optimizer_name(optimizer)
+    de_settings = normalize_de_options(de_options) if optimizer in ("de", "de_trf") else {}
+    if optimizer == "de_trf":
+        default_trf_nfev = 3000 if int(max_nfev) == 2000 else int(max_nfev)
+    else:
+        default_trf_nfev = int(max_nfev)
+    trf_settings = normalize_trf_options(trf_options, default_max_nfev=default_trf_nfev)
+    optimizer_metadata = {
+        "optimizer": optimizer,
+        "de": dict(de_settings),
+        "trf": dict(trf_settings),
+    }
 
-    if (
-        suction.ndim != 1
-        or theta.ndim != 1
-        or suction.shape != theta.shape
-        or suction.size == 0
-    ):
-        raise ValueError("吸力与含水率数据格式不正确。")
-
-    if (
-        not np.all(np.isfinite(suction))
-        or not np.all(np.isfinite(theta))
-    ):
-        raise ValueError("试验数据中存在无效数值。")
-
-    if np.any(suction < 0):
-        raise ValueError("吸力不能小于 0。")
-
-    if np.any(theta < 0) or np.any(theta > 1):
-        raise ValueError(
-            "体积含水率必须位于 0 至 1 之间。"
-        )
-
-    if n_starts < 1 or max_nfev < 1:
-        raise ValueError("优化次数设置必须为正数。")
-
-    # 3. 获取模型优化空间
-
+    # The original default TRF path keeps each model's established coordinates.
+    # DE modes always use the normalized, shared feasible parameter mapping.
     fixed_parameters = {}
-    free_names = tuple(spec.name for spec in model.parameter_specs)
-    if parameter_settings is None:
+    if optimizer in ("de", "de_trf"):
+        space = build_parameter_space(
+            model, suction, theta,
+            {} if parameter_settings is None else parameter_settings,
+        )
+        x0, lower, upper, decode = space.x0, space.lower, space.upper, space.decode
+        fixed_parameters = dict(space.fixed_parameters)
+        free_names = space.free_names
+    elif parameter_settings is None:
         x0, lower, upper, decode = model.fit_space(suction, theta)
+        free_names = tuple(spec.name for spec in model.parameter_specs)
     else:
         space = build_parameter_space(model, suction, theta, parameter_settings)
         x0, lower, upper, decode = space.x0, space.lower, space.upper, space.decode
@@ -100,86 +184,85 @@ def fit_model(
         free_names = space.free_names
 
     n_params = len(x0)
-
-    if suction.size <= n_params:
+    if n_params > 0 and suction.size <= n_params:
         raise ValueError("数据数量不足以进行参数拟合。")
-
-    if np.unique(suction).size < n_params:
+    if n_params > 0 and np.unique(suction).size < n_params:
         raise ValueError("独立吸力水平数量不足。")
-
     if n_params > 0 and np.ptp(theta) == 0:
-        raise ValueError(
-            "含水率完全相同，无法有效拟合。"
-        )
+        raise ValueError("含水率完全相同，无法有效拟合。")
 
-    # All parameters are fixed: evaluate directly, without calling TRF.
+    # All-fixed mode is evaluation-only for every optimizer.
     if n_params == 0:
         params = decode(x0)
-        predicted = model.evaluate(suction, params)
-        metrics = calculate_metrics(theta, predicted, 0)
-        warnings = ["所有模型参数均已固定，仅进行曲线计算。"]
-        if metrics["AICc"] is None:
-            warnings.append("当前数据条件下 AICc 无法有效计算。")
-        return FitResult(
-            model_id=model.model_id, model_name=model.name,
-            model_version=model.version, parameters=params, metrics=metrics,
-            suction=suction.copy(), observed=theta.copy(), predicted=predicted,
-            residuals=predicted - theta, algorithm="Fixed parameters (evaluation)",
-            success=True, message="参数已固定，无需优化。", n_starts=0,
-            converged_starts=0, random_seed=random_seed, nfev=0,
-            warnings=warnings, fixed_parameters=fixed_parameters,
-            free_parameter_names=free_names,
+        return _fit_result(
+            model, suction, theta, params, free_names, fixed_parameters,
+            "Fixed parameters (evaluation)", True, "参数已固定，无需优化。",
+            random_seed, 0, ["所有模型参数均已固定，仅进行曲线计算。"],
+            optimizer_options=optimizer_metadata,
         )
-
-    # 4. 定义残差函数
 
     def residual_function(x):
-
         params = decode(x)
-
-        predicted = model.evaluate(
-            suction, params
-        )
-
+        predicted = np.asarray(model.evaluate(suction, params), dtype=float)
+        if predicted.shape != theta.shape or not np.all(np.isfinite(predicted)):
+            raise FloatingPointError("模型产生非有限预测值。")
         return predicted - theta
 
-    # 5. 生成多组参数初始值
-
-    rng = np.random.default_rng(random_seed)
-
-    initial_points = [x0]
-
-    span = upper - lower
-
-    for i in range(n_starts - 1):
-
-        if i % 2 == 0:
-
-            candidate = x0 + rng.normal(
-                0.0, 0.15, size=len(x0)
-            ) * span
-
-        else:
-
-            candidate = rng.uniform(
-                lower, upper
-            )
-
-        candidate = np.clip(
-            candidate, lower, upper
+    # 1) Global DE search.
+    if optimizer == "de":
+        de_result = run_de(
+            residual_function, x0, lower, upper,
+            random_seed=int(random_seed), options=de_settings,
+        )
+        params = decode(de_result.x)
+        warnings = []
+        if not bool(de_result.success):
+            warnings.append(f"DE 未满足收敛条件：{de_result.message}")
+        return _fit_result(
+            model, suction, theta, params, free_names, fixed_parameters,
+            "Differential Evolution (DE)", True, str(de_result.message),
+            random_seed, int(de_result.nfev), warnings,
+            de_success=bool(de_result.success), de_message=str(de_result.message),
+            de_nit=int(de_result.nit), de_nfev=int(de_result.nfev),
+            de_best_sse=float(de_result.fun), optimizer_options=optimizer_metadata,
         )
 
-        initial_points.append(candidate)
+    # 2) Global DE followed by local TRF refinement.
+    if optimizer == "de_trf":
+        result = run_de_trf(
+            residual_function, x0, lower, upper,
+            random_seed=int(random_seed),
+            de_options=de_settings,
+            trf_options=trf_settings,
+        )
+        params = decode(result.x)
+        optimizer_metadata["selected_stage"] = result.selected_stage
+        return _fit_result(
+            model, suction, theta, params, free_names, fixed_parameters,
+            "DE + TRF", result.success, result.message,
+            random_seed, result.nfev, result.warnings,
+            de_success=result.de_success, de_message=result.de_message,
+            de_nit=result.de_nit, de_nfev=result.de_nfev,
+            de_best_sse=result.de_best_sse,
+            trf_success=result.trf_success, trf_message=result.trf_message,
+            trf_nfev=result.trf_nfev, optimizer_options=optimizer_metadata,
+        )
 
-    # 6. 执行多初始值 TRF 非线性优化
+    # 3) Legacy multi-start TRF path.
+    rng = np.random.default_rng(int(random_seed))
+    initial_points = [x0]
+    span = upper - lower
+    for i in range(int(n_starts) - 1):
+        if i % 2 == 0:
+            candidate = x0 + rng.normal(0.0, 0.15, size=len(x0)) * span
+        else:
+            candidate = rng.uniform(lower, upper)
+        initial_points.append(np.clip(candidate, lower, upper))
 
     best_result = None
     best_sse = np.inf
-
     converged_starts = 0
-
     for initial in initial_points:
-
         result = least_squares(
             residual_function,
             x0=initial,
@@ -187,99 +270,31 @@ def fit_model(
             method="trf",
             loss="linear",
             x_scale="jac",
-            max_nfev=max_nfev,
-            ftol=1e-10,
-            xtol=1e-10,
-            gtol=1e-10,
+            **trf_settings,
         )
-
         if not result.success:
             continue
-
-        current_sse = float(
-            np.sum(result.fun ** 2)
-        )
-
+        current_sse = float(np.sum(result.fun ** 2))
         if not np.isfinite(current_sse):
             continue
-
         converged_starts += 1
-
         if current_sse < best_sse:
-
             best_sse = current_sse
             best_result = result
 
     if best_result is None:
-        raise RuntimeError(
-            "所有初始值均未成功收敛。"
-        )
-
-    # 7. 获取最优模型参数
-
-    best_params = decode(best_result.x)
-
-    predicted = model.evaluate(
-        suction, best_params
-    )
-
-    residuals = predicted - theta
-
-    # 8. 计算模型评价指标
-
-    metrics = calculate_metrics(
-        theta,
-        predicted,
-        n_params,
-    )
-
-    # 9. 检查拟合中的潜在问题
+        raise RuntimeError("所有初始值均未成功收敛。")
 
     warnings = []
-
     if np.any(best_result.active_mask != 0):
-        warnings.append(
-            "部分优化变量位于搜索边界附近。"
-        )
-
-    if np.linalg.matrix_rank(
-        best_result.jac
-    ) < n_params:
-        warnings.append(
-            "雅可比矩阵秩不足，参数可能无法唯一识别。"
-        )
-
-    if metrics["AICc"] is None:
-        warnings.append(
-            "当前数据条件下 AICc 无法有效计算。"
-        )
-
-    # 10. 返回统一拟合结果
-
-    return FitResult(
-
-        model_id=model.model_id,
-        model_name=model.name,
-        model_version=model.version,
-
-        parameters=best_params,
-        metrics=metrics,
-
-        suction=suction.copy(),
-        observed=theta.copy(),
-        predicted=predicted,
-        residuals=residuals,
-
-        algorithm="Multi-start TRF",
-        success=True,
-        message=str(best_result.message),
-
-        n_starts=n_starts,
-        converged_starts=converged_starts,
-        random_seed=random_seed,
-
-        nfev=int(best_result.nfev),
-        warnings=warnings,
-        fixed_parameters=fixed_parameters,
-        free_parameter_names=free_names,
+        warnings.append("部分优化变量位于搜索边界附近。")
+    if np.linalg.matrix_rank(best_result.jac) < n_params:
+        warnings.append("雅可比矩阵秩不足，参数可能无法唯一识别。")
+    return _fit_result(
+        model, suction, theta, decode(best_result.x), free_names,
+        fixed_parameters, "Multi-start TRF", True, str(best_result.message),
+        random_seed, int(best_result.nfev), warnings,
+        n_starts=int(n_starts), converged_starts=converged_starts,
+        trf_success=True, trf_message=str(best_result.message),
+        trf_nfev=int(best_result.nfev), optimizer_options=optimizer_metadata,
     )
