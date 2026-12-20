@@ -15,6 +15,8 @@ from .optimizers import (
     run_de_trf,
 )
 from .parameters import build_parameter_space
+from .objectives import (normalize_loss_name, normalize_weighting_name, normalize_weights,
+                         validate_f_scale, estimate_f_scale, weighted_residuals, robust_cost)
 
 
 @dataclass
@@ -57,6 +59,14 @@ class FitResult:
     trf_message: str = ""
     trf_nfev: int = 0
     optimizer_options: dict = field(default_factory=dict)
+    loss: str = "linear"
+    f_scale: float | None = None
+    weighting: str = "none"
+    weight_min: float | None = None
+    weight_max: float | None = None
+    objective_cost: float | None = None
+    de_best_cost: float | None = None
+    trf_final_cost: float | None = None
 
 
 def _validate_data(suction, theta):
@@ -79,7 +89,9 @@ def _fit_result(model, suction, theta, params, free_names, fixed_parameters,
                 *, n_starts=0, converged_starts=0, de_success=None,
                 de_message="", de_nit=0, de_nfev=0, de_best_sse=None,
                 trf_success=None, trf_message="", trf_nfev=0,
-                optimizer_options=None):
+                optimizer_options=None, loss="linear", f_scale=None, weighting="none",
+                weight_min=None, weight_max=None, objective_cost=None,
+                de_best_cost=None, trf_final_cost=None):
     params = {name: float(value) for name, value in params.items()}
     predicted = np.asarray(model.evaluate(suction, params), dtype=float)
     if predicted.shape != theta.shape or not np.all(np.isfinite(predicted)):
@@ -89,6 +101,12 @@ def _fit_result(model, suction, theta, params, free_names, fixed_parameters,
     warnings = list(warnings)
     if metrics["AICc"] is None:
         warnings.append("当前数据条件下 AICc 无法有效计算。")
+    if loss != "linear" or weighting != "none":
+        # Conventional Gaussian information criteria are not valid for the
+        # robust M-estimator / arbitrary relative-weight objective implemented here.
+        for key in ("AIC", "AICc", "BIC", "AIC_SWRC"):
+            metrics[key] = None
+        warnings.append("采用鲁棒损失或 WLS：常规高斯残差信息准则（AIC/AICc/BIC）不用于本次拟合排名；请使用 SSE、RMSE、MAE 或 R²。")
     return FitResult(
         model_id=model.model_id,
         model_name=model.name,
@@ -118,6 +136,14 @@ def _fit_result(model, suction, theta, params, free_names, fixed_parameters,
         trf_message=str(trf_message),
         trf_nfev=int(trf_nfev),
         optimizer_options=dict(optimizer_options or {}),
+        loss=str(loss),
+        f_scale=None if f_scale is None else float(f_scale),
+        weighting=str(weighting),
+        weight_min=None if weight_min is None else float(weight_min),
+        weight_max=None if weight_max is None else float(weight_max),
+        objective_cost=None if objective_cost is None else float(objective_cost),
+        de_best_cost=None if de_best_cost is None else float(de_best_cost),
+        trf_final_cost=None if trf_final_cost is None else float(trf_final_cost),
     )
 
 
@@ -133,6 +159,10 @@ def fit_model(
     optimizer="multi_start_trf",
     de_options=None,
     trf_options=None,
+    loss="linear",
+    f_scale=None,
+    weighting="none",
+    weights=None,
 ):
     """Fit one model using multi-start TRF, DE, or DE-TRF.
 
@@ -151,6 +181,18 @@ def fit_model(
         raise ValueError("max_nfev 必须为正整数。")
 
     optimizer = normalize_optimizer_name(optimizer)
+    loss = normalize_loss_name(loss)
+    weighting = normalize_weighting_name(weighting)
+    normalized_weight_values = None
+    if weighting == "wls":
+        normalized_weight_values = normalize_weights(weights, suction.size)
+    elif weights is not None:
+        # Supplying a weight vector without selecting WLS is almost certainly
+        # a configuration mistake; do not silently ignore it.
+        raise ValueError("提供了权重数据，但 weighting 未设置为 wls。")
+    f_scale = validate_f_scale(f_scale)
+    weight_min = float(np.min(normalized_weight_values)) if normalized_weight_values is not None else None
+    weight_max = float(np.max(normalized_weight_values)) if normalized_weight_values is not None else None
     de_settings = normalize_de_options(de_options) if optimizer in ("de", "de_trf") else {}
     if optimizer == "de_trf":
         default_trf_nfev = 3000 if int(max_nfev) == 2000 else int(max_nfev)
@@ -161,6 +203,11 @@ def fit_model(
         "optimizer": optimizer,
         "de": dict(de_settings),
         "trf": dict(trf_settings),
+        "loss": loss,
+        "f_scale_mode": "auto" if (loss != "linear" and f_scale is None) else "manual" if loss != "linear" else "not_used",
+        "weighting": weighting,
+        "weight_min": weight_min,
+        "weight_max": weight_max,
     }
 
     # The original default TRF path keeps each model's established coordinates.
@@ -194,27 +241,56 @@ def fit_model(
     # All-fixed mode is evaluation-only for every optimizer.
     if n_params == 0:
         params = decode(x0)
+        fixed_predicted = np.asarray(model.evaluate(suction, params), dtype=float)
+        fixed_raw_residuals = fixed_predicted - theta
+        fixed_weighted_residuals = weighted_residuals(fixed_raw_residuals, normalized_weight_values)
+        if loss != "linear" and f_scale is None:
+            f_scale = estimate_f_scale(fixed_weighted_residuals)
+        optimizer_metadata["f_scale"] = f_scale
+        fixed_cost = robust_cost(
+            fixed_weighted_residuals, loss=loss,
+            f_scale=1.0 if loss == "linear" else f_scale,
+        )
         return _fit_result(
             model, suction, theta, params, free_names, fixed_parameters,
             "Fixed parameters (evaluation)", True, "参数已固定，无需优化。",
             random_seed, 0, ["所有模型参数均已固定，仅进行曲线计算。"],
             optimizer_options=optimizer_metadata,
+            loss=loss, f_scale=f_scale, weighting=weighting,
+            weight_min=weight_min, weight_max=weight_max,
+            objective_cost=fixed_cost,
         )
 
-    def residual_function(x):
+    def raw_residual_function(x):
         params = decode(x)
         predicted = np.asarray(model.evaluate(suction, params), dtype=float)
         if predicted.shape != theta.shape or not np.all(np.isfinite(predicted)):
             raise FloatingPointError("模型产生非有限预测值。")
         return predicted - theta
 
+    def residual_function(x):
+        return weighted_residuals(
+            raw_residual_function(x), normalized_weight_values
+        )
+
+    # Resolve the robust scale once from the initial weighted residual vector.
+    # The same fixed scale is used by DE and every TRF start/refinement.
+    if loss != "linear" and f_scale is None:
+        f_scale = estimate_f_scale(residual_function(x0))
+    if loss == "linear":
+        f_scale = None
+    optimizer_metadata["f_scale"] = f_scale
+
     # 1) Global DE search.
     if optimizer == "de":
         de_result = run_de(
             residual_function, x0, lower, upper,
             random_seed=int(random_seed), options=de_settings,
+            loss=loss, f_scale=1.0 if loss == "linear" else f_scale,
         )
         params = decode(de_result.x)
+        raw_residual = raw_residual_function(de_result.x)
+        raw_sse = float(np.dot(raw_residual, raw_residual))
         warnings = []
         if not bool(de_result.success):
             warnings.append(f"DE 未满足收敛条件：{de_result.message}")
@@ -224,7 +300,11 @@ def fit_model(
             random_seed, int(de_result.nfev), warnings,
             de_success=bool(de_result.success), de_message=str(de_result.message),
             de_nit=int(de_result.nit), de_nfev=int(de_result.nfev),
-            de_best_sse=float(de_result.fun), optimizer_options=optimizer_metadata,
+            de_best_sse=raw_sse, objective_cost=float(de_result.fun),
+            optimizer_options=optimizer_metadata,
+            loss=loss, f_scale=f_scale, weighting=weighting,
+            weight_min=weight_min, weight_max=weight_max,
+            de_best_cost=float(de_result.fun),
         )
 
     # 2) Global DE followed by local TRF refinement.
@@ -234,6 +314,9 @@ def fit_model(
             random_seed=int(random_seed),
             de_options=de_settings,
             trf_options=trf_settings,
+            loss=loss,
+            f_scale=1.0 if loss == "linear" else f_scale,
+            raw_residual_function=raw_residual_function,
         )
         params = decode(result.x)
         optimizer_metadata["selected_stage"] = result.selected_stage
@@ -246,9 +329,15 @@ def fit_model(
             de_best_sse=result.de_best_sse,
             trf_success=result.trf_success, trf_message=result.trf_message,
             trf_nfev=result.trf_nfev, optimizer_options=optimizer_metadata,
+            loss=loss, f_scale=f_scale, weighting=weighting,
+            weight_min=weight_min, weight_max=weight_max,
+            objective_cost=result.objective_cost,
+            de_best_cost=result.de_best_cost,
+            trf_final_cost=result.trf_final_cost,
         )
 
-    # 3) Legacy multi-start TRF path.
+    # 3) Multi-start TRF. The default Linear/equal-weight path is numerically
+    # equivalent to the legacy SSE selection; robust/WLS modes select by cost.
     rng = np.random.default_rng(int(random_seed))
     initial_points = [x0]
     span = upper - lower
@@ -260,7 +349,7 @@ def fit_model(
         initial_points.append(np.clip(candidate, lower, upper))
 
     best_result = None
-    best_sse = np.inf
+    best_cost = np.inf
     converged_starts = 0
     for initial in initial_points:
         result = least_squares(
@@ -268,18 +357,19 @@ def fit_model(
             x0=initial,
             bounds=(lower, upper),
             method="trf",
-            loss="linear",
+            loss=loss,
+            f_scale=1.0 if loss == "linear" else f_scale,
             x_scale="jac",
             **trf_settings,
         )
         if not result.success:
             continue
-        current_sse = float(np.sum(result.fun ** 2))
-        if not np.isfinite(current_sse):
+        current_cost = float(result.cost)
+        if not np.isfinite(current_cost):
             continue
         converged_starts += 1
-        if current_sse < best_sse:
-            best_sse = current_sse
+        if current_cost < best_cost:
+            best_cost = current_cost
             best_result = result
 
     if best_result is None:
@@ -290,6 +380,8 @@ def fit_model(
         warnings.append("部分优化变量位于搜索边界附近。")
     if np.linalg.matrix_rank(best_result.jac) < n_params:
         warnings.append("雅可比矩阵秩不足，参数可能无法唯一识别。")
+    raw_residual = raw_residual_function(best_result.x)
+    raw_sse = float(np.dot(raw_residual, raw_residual))
     return _fit_result(
         model, suction, theta, decode(best_result.x), free_names,
         fixed_parameters, "Multi-start TRF", True, str(best_result.message),
@@ -297,4 +389,7 @@ def fit_model(
         n_starts=int(n_starts), converged_starts=converged_starts,
         trf_success=True, trf_message=str(best_result.message),
         trf_nfev=int(best_result.nfev), optimizer_options=optimizer_metadata,
+        loss=loss, f_scale=f_scale, weighting=weighting,
+        weight_min=weight_min, weight_max=weight_max,
+        objective_cost=best_cost, trf_final_cost=best_cost,
     )

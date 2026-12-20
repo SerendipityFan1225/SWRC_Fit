@@ -24,12 +24,12 @@ class ImportDialog(QDialog):
         self.path = Path(path)
         self.data = None
         self.setWindowTitle("导入实验数据 · 列与单位映射")
-        self.resize(530, 420)
+        self.resize(560, 490)
         layout = QVBoxLayout(self)
         label = QLabel(str(self.path)); label.setWordWrap(True)
         layout.addWidget(label)
         form = QFormLayout(); layout.addLayout(form)
-        self.sheet = QComboBox(); self.h = QComboBox(); self.theta = QComboBox()
+        self.sheet = QComboBox(); self.h = QComboBox(); self.theta = QComboBox(); self.weight = QComboBox()
         self.kind = QComboBox(); self.unit = QComboBox(); self.suction_type = QComboBox()
         self.dry = QLineEdit(); self.particle = QLineEdit(); self.water = QLineEdit("1.0")
         self.dry.setPlaceholderText("质量含水率、饱和度转换时填写")
@@ -54,12 +54,12 @@ class ImportDialog(QDialog):
             except ValueError:
                 continue
             self.kind.addItem(label, kind)
-        for title, widget in [("工作表",self.sheet),("吸力列",self.h),("含水率列",self.theta),
+        for title, widget in [("工作表",self.sheet),("吸力列",self.h),("含水率列",self.theta),("权重列（可选，WLS）",self.weight),
                               ("吸力类型",self.suction_type),("原始吸力单位",self.unit),
                               ("原始含水率类型",self.kind),("干密度 (g/cm³)",self.dry),
                               ("颗粒密度 (g/cm³)",self.particle),("水密度 (g/cm³)",self.water)]:
             form.addRow(title, widget)
-        hint = QLabel("请按实际实验记录选择单位。软件内部统一为 kPa 和体积含水率小数。")
+        hint = QLabel("请按实际实验记录选择单位。软件内部统一为 kPa 和体积含水率小数。权重列为可选项；选择后可在拟合界面启用 WLS。")
         hint.setWordWrap(True); layout.addWidget(hint)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self._accept); buttons.rejected.connect(self.reject)
@@ -89,9 +89,11 @@ class ImportDialog(QDialog):
                 columns = pd.read_csv(self.path, encoding="utf-8-sig", nrows=0).columns
             except UnicodeDecodeError:
                 columns = pd.read_csv(self.path, encoding="gb18030", nrows=0).columns
-        self.h.clear(); self.theta.clear()
+        self.h.clear(); self.theta.clear(); self.weight.clear()
+        self.weight.addItem("不使用权重", None)
         for column in columns:
             self.h.addItem(str(column), str(column)); self.theta.addItem(str(column), str(column))
+            self.weight.addItem(str(column), str(column))
         if len(columns) >= 2:
             self.theta.setCurrentIndex(1)
         # Suggest only unambiguous units; user still reviews the mappings.
@@ -110,6 +112,8 @@ class ImportDialog(QDialog):
             kwargs = dict(suction_type=self.suction_type.currentData(), suction_unit=self.unit.currentData(),
                           water_content_kind=self.kind.currentData(), dry_density=optional(self.dry),
                           particle_density=optional(self.particle), water_density=1.0 if water_density is None else water_density)
+            if self.weight.currentData() is not None:
+                kwargs["weight_column"] = self.weight.currentData()
             if self.excel:
                 kwargs["sheet_name"] = self.sheet.currentData()
             self.data = load_swrc_data(self.path, self.h.currentData(), self.theta.currentData(), **kwargs)

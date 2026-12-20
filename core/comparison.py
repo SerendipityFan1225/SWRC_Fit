@@ -10,6 +10,7 @@ from models import registry
 from core.data_io import SWRCData
 from core.fitting import fit_model, FitResult
 from core.optimizers import normalize_de_options, normalize_optimizer_name, normalize_trf_options
+from core.objectives import normalize_loss_name, normalize_weighting_name, validate_f_scale
 
 
 # 1. 默认参与比较的十种模型
@@ -130,6 +131,9 @@ class ComparisonResult:
     optimizer: str = "multi_start_trf"
     de_options: dict = field(default_factory=dict)
     trf_options: dict = field(default_factory=dict)
+    loss: str = "linear"
+    f_scale: float | None = None
+    weighting: str = "none"
 
     @property
     def n_models(self):
@@ -312,6 +316,9 @@ def compare_models(
     optimizer="multi_start_trf",
     de_options=None,
     trf_options=None,
+    loss="linear",
+    f_scale=None,
+    weighting="none",
 ):
     """
     对同一组实验数据执行多模型拟合。
@@ -376,6 +383,13 @@ def compare_models(
 
     random_seed = int(random_seed)
     optimizer = normalize_optimizer_name(optimizer)
+    loss = normalize_loss_name(loss)
+    weighting = normalize_weighting_name(weighting)
+    f_scale = validate_f_scale(f_scale)
+    if weighting == "wls" and getattr(data, "weights", None) is None:
+        raise ValueError("选择 WLS 时，必须在导入数据时指定权重列。")
+    if (loss != "linear" or weighting != "none") and rank_by in ("AIC", "AICc", "BIC", "AIC_SWRC"):
+        raise ValueError("鲁棒损失或 WLS 拟合不使用常规高斯信息准则排名，请选择 R²、SSE、RMSE 或 MAE。")
     de_settings = normalize_de_options(de_options) if optimizer in ("de", "de_trf") else {}
     default_trf_nfev = 3000 if optimizer == "de_trf" else 2000
     trf_settings = normalize_trf_options(trf_options, default_max_nfev=default_trf_nfev)
@@ -481,6 +495,8 @@ def compare_models(
                 optimizer=optimizer,
                 de_options=de_settings,
                 trf_options=trf_settings,
+                loss=loss, f_scale=f_scale, weighting=weighting,
+                weights=getattr(data, "weights", None) if weighting == "wls" else None,
                 **options,
             )
 
@@ -546,4 +562,5 @@ def compare_models(
         optimizer=optimizer,
         de_options=de_settings,
         trf_options=trf_settings,
+        loss=loss, f_scale=f_scale, weighting=weighting,
     )

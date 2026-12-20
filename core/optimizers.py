@@ -14,6 +14,8 @@ import re
 import numpy as np
 from scipy.optimize import differential_evolution, least_squares
 
+from .objectives import normalize_loss_name, robust_cost, validate_f_scale
+
 
 DEFAULT_DE_OPTIONS = {
     "strategy": "best1bin",
@@ -56,6 +58,9 @@ class HybridResult:
     trf_nfev: int = 0
     nfev: int = 0
     warnings: list[str] = field(default_factory=list)
+    de_best_cost: float | None = None
+    trf_final_cost: float | None = None
+    objective_cost: float | None = None
 
 
 def normalize_optimizer_name(value):
@@ -184,18 +189,22 @@ def _residuals_or_none(residual_function, x):
     return residuals
 
 
-def _objective(residual_function):
+def _objective(residual_function, *, loss="linear", f_scale=1.0):
+    loss = normalize_loss_name(loss)
+    if loss != "linear":
+        f_scale = validate_f_scale(f_scale)
+
     def scalar_objective(x):
         residuals = _residuals_or_none(residual_function, x)
         if residuals is None:
             return _PENALTY
-        with np.errstate(over="ignore", invalid="ignore"):
-            value = float(np.dot(residuals, residuals))
+        value = robust_cost(residuals, loss=loss, f_scale=1.0 if loss == "linear" else f_scale)
         return value if math.isfinite(value) else _PENALTY
     return scalar_objective
 
 
-def run_de(residual_function, x0, lower, upper, *, random_seed=42, options=None):
+def run_de(residual_function, x0, lower, upper, *, random_seed=42, options=None,
+           loss="linear", f_scale=1.0):
     """Run differential evolution on the supplied bounded coordinates.
 
     ``x0`` is inserted into the initial population while the remaining
@@ -211,9 +220,12 @@ def run_de(residual_function, x0, lower, upper, *, random_seed=42, options=None)
         raise ValueError("random_seed 必须为非负整数。")
 
     settings = normalize_de_options(options)
+    loss = normalize_loss_name(loss)
+    if loss != "linear":
+        f_scale = validate_f_scale(f_scale)
     bounds = list(zip(lower.tolist(), upper.tolist()))
     return differential_evolution(
-        _objective(residual_function),
+        _objective(residual_function, loss=loss, f_scale=f_scale),
         bounds=bounds,
         x0=x0,
         rng=np.random.default_rng(int(random_seed)),
@@ -223,20 +235,34 @@ def run_de(residual_function, x0, lower, upper, *, random_seed=42, options=None)
 
 
 def run_de_trf(residual_function, x0, lower, upper, *, random_seed=42,
-               de_options=None, trf_options=None):
-    """Run DE global search and refine its best candidate with bounded TRF."""
+               de_options=None, trf_options=None, loss="linear", f_scale=1.0,
+               raw_residual_function=None):
+    """Run DE global search and refine its best candidate with bounded TRF.
+
+    ``residual_function`` is the residual vector actually optimized (and may
+    include sqrt(WLS weights)). ``raw_residual_function`` is used only to
+    report the conventional, unweighted SSE in diagnostics.
+    """
     lower, upper = _validate_search_box(lower, upper)
     de_settings = normalize_de_options(de_options)
     trf_settings = normalize_trf_options(trf_options)
+    loss = normalize_loss_name(loss)
+    if loss != "linear":
+        f_scale = validate_f_scale(f_scale)
+    raw_function = raw_residual_function or residual_function
+
     de_result = run_de(
         residual_function, x0, lower, upper,
         random_seed=random_seed, options=de_settings,
+        loss=loss, f_scale=f_scale,
     )
     de_residuals = _residuals_or_none(residual_function, de_result.x)
-    if de_residuals is None:
+    de_raw = _residuals_or_none(raw_function, de_result.x)
+    if de_residuals is None or de_raw is None:
         raise RuntimeError("DE 未能找到有效的有限残差候选解。")
-    de_sse = float(np.dot(de_residuals, de_residuals))
-    if not math.isfinite(de_sse) or de_sse >= _PENALTY:
+    de_sse = float(np.dot(de_raw, de_raw))
+    de_cost = float(de_result.fun)
+    if not math.isfinite(de_sse) or de_sse >= _PENALTY or not math.isfinite(de_cost) or de_cost >= _PENALTY:
         raise RuntimeError("DE 未能找到有效的有限残差候选解。")
 
     warnings = []
@@ -244,12 +270,14 @@ def run_de_trf(residual_function, x0, lower, upper, *, random_seed=42,
         warnings.append(f"DE 未满足收敛条件：{de_result.message}")
 
     selected_x = np.asarray(de_result.x, dtype=float).copy()
-    selected_residuals = de_residuals.copy()
+    selected_raw = de_raw.copy()
     selected_sse = de_sse
+    selected_cost = de_cost
     selected_stage = "DE"
     trf_success = None
     trf_message = "TRF 未执行。"
     trf_nfev = 0
+    trf_cost = None
 
     try:
         trf_result = least_squares(
@@ -257,20 +285,23 @@ def run_de_trf(residual_function, x0, lower, upper, *, random_seed=42,
             x0=de_result.x,
             bounds=(lower, upper),
             method="trf",
-            loss="linear",
+            loss=loss,
+            f_scale=1.0 if loss == "linear" else f_scale,
             x_scale="jac",
             **trf_settings,
         )
         trf_success = bool(trf_result.success)
         trf_message = str(trf_result.message)
         trf_nfev = int(trf_result.nfev)
-        trf_residuals = _residuals_or_none(residual_function, trf_result.x)
-        if trf_residuals is not None:
-            trf_sse = float(np.dot(trf_residuals, trf_residuals))
-            if math.isfinite(trf_sse) and trf_sse < selected_sse:
+        trf_cost = float(trf_result.cost) if math.isfinite(float(trf_result.cost)) else None
+        trf_raw = _residuals_or_none(raw_function, trf_result.x)
+        if trf_raw is not None and trf_cost is not None:
+            trf_sse = float(np.dot(trf_raw, trf_raw))
+            if math.isfinite(trf_sse) and trf_cost < selected_cost:
                 selected_x = np.asarray(trf_result.x, dtype=float).copy()
-                selected_residuals = trf_residuals.copy()
+                selected_raw = trf_raw.copy()
                 selected_sse = trf_sse
+                selected_cost = trf_cost
                 selected_stage = "TRF"
         if not trf_success:
             warnings.append(f"TRF 未满足收敛条件：{trf_message}")
@@ -280,11 +311,11 @@ def run_de_trf(residual_function, x0, lower, upper, *, random_seed=42,
 
     message = (
         f"DE: {de_result.message}; TRF: {trf_message}; "
-        f"selected={selected_stage}; final SSE={selected_sse:.12g}"
+        f"selected={selected_stage}; final objective cost={selected_cost:.12g}"
     )
     return HybridResult(
         x=selected_x,
-        residuals=selected_residuals,
+        residuals=selected_raw,
         sse=selected_sse,
         success=True,
         message=message,
@@ -299,4 +330,7 @@ def run_de_trf(residual_function, x0, lower, upper, *, random_seed=42,
         trf_nfev=trf_nfev,
         nfev=int(getattr(de_result, "nfev", 0)) + trf_nfev,
         warnings=warnings,
+        de_best_cost=de_cost,
+        trf_final_cost=trf_cost,
+        objective_cost=selected_cost,
     )

@@ -40,7 +40,8 @@ def _append_optional_columns(data, size):
     optional = []
     for attr, label in (("source_rows", "source_row"),
                         ("raw_suction", "raw_suction"),
-                        ("raw_water_content", "raw_water_content")):
+                        ("raw_water_content", "raw_water_content"),
+                        ("weights", "wls_weight")):
         values = getattr(data, attr, None)
         if values is not None:
             if len(values) != size:
@@ -114,6 +115,9 @@ def build_export_tables(comparison, *, curve_points=500, suction_min_kpa=None,
         ("models_successful", len(successful)),
         ("models_failed", len(entries)-len(successful)),
         ("optimizer", getattr(comparison, "optimizer", "multi_start_trf")),
+        ("loss_function", getattr(comparison, "loss", "linear")),
+        ("f_scale", getattr(comparison, "f_scale", None)),
+        ("weighting_method", getattr(comparison, "weighting", "none")),
         ("n_starts_requested", comparison.n_starts if getattr(comparison, "optimizer", "multi_start_trf") == "multi_start_trf" else None),
         ("random_seed", comparison.random_seed),
         ("de_options", str(getattr(comparison, "de_options", {}))),
@@ -140,7 +144,11 @@ def build_export_tables(comparison, *, curve_points=500, suction_min_kpa=None,
                             getattr(r, "nfev", None), getattr(r, "random_seed", None),
                             getattr(r, "de_success", None), getattr(r, "de_nit", None),
                             getattr(r, "de_nfev", None), getattr(r, "de_best_sse", None),
-                            getattr(r, "trf_success", None), getattr(r, "trf_nfev", None),
+                            getattr(r, "de_best_cost", None), getattr(r, "trf_success", None),
+                            getattr(r, "trf_nfev", None), getattr(r, "trf_final_cost", None),
+                            getattr(r, "loss", "linear"), getattr(r, "f_scale", None),
+                            getattr(r, "weighting", "none"), getattr(r, "weight_min", None),
+                            getattr(r, "weight_max", None), getattr(r, "objective_cost", None),
                             getattr(r, "message", None),
                             " | ".join(getattr(r, "warnings", ()) or ()), entry.error))
         if not entry.success:
@@ -193,7 +201,9 @@ def build_export_tables(comparison, *, curve_points=500, suction_min_kpa=None,
         "Fitted_curves": (curve_headers, list(zip(*curves))),
         "Diagnostics": (("model_id","model_name","success","version","algorithm","n_starts",
                          "converged_starts","nfev","random_seed","de_success","de_iterations",
-                         "de_nfev","de_best_sse","trf_success","trf_nfev","message","warnings","error"), diagnostics),
+                         "de_nfev","de_best_sse","de_best_cost","trf_success","trf_nfev","trf_final_cost",
+        "loss","f_scale","weighting","weight_min","weight_max","objective_cost",
+        "message","warnings","error"), diagnostics),
     }
 
 

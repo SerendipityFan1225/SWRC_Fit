@@ -16,19 +16,20 @@ from core.data_io import SWRCData
 from core.evaluation import calculate_metrics
 from core.fitting import FitResult
 from core.optimizers import normalize_de_options, normalize_optimizer_name, normalize_trf_options
+from core.objectives import normalize_loss_name, normalize_weighting_name, validate_f_scale
 from core.plotting import CurveStyle, PlotOptions
 from models import registry
 
 
 FORMAT = "SWRC_Fit_project"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 EXTENSION = ".swrcproj"
 MAX_BYTES = 100 * 1024 * 1024
 DATA_FIELDS = (
     "name", "source_path", "sheet_name", "suction_type", "suction_unit",
     "water_content_kind", "raw_suction", "raw_water_content", "suction_kpa",
     "theta", "source_rows", "dry_density", "particle_density", "water_density",
-    "warnings",
+    "warnings", "weights",
 )
 ARRAY_FIELDS = ("raw_suction", "raw_water_content", "suction_kpa", "theta")
 
@@ -75,7 +76,7 @@ def _basename(value):
 
 
 def _data_payload(data):
-    out = {name: getattr(data, name) for name in DATA_FIELDS}
+    out = {name: getattr(data, name, None) for name in DATA_FIELDS}
     out["source_path"] = _basename(out["source_path"])
     return _json_value(out)
 
@@ -90,9 +91,13 @@ def _vector(values, name):
 
 
 def _load_data(payload):
-    if not isinstance(payload, dict) or set(payload) != set(DATA_FIELDS):
+    if not isinstance(payload, dict):
+        raise ValueError("Invalid project data fields")
+    legacy_fields = set(DATA_FIELDS) - {"weights"}
+    if set(payload) not in (set(DATA_FIELDS), legacy_fields):
         raise ValueError("Invalid project data fields")
     d = dict(payload)
+    d.setdefault("weights", None)
     for name in ARRAY_FIELDS:
         d[name] = _vector(d[name], name)
     n = len(d["theta"])
@@ -104,6 +109,10 @@ def _load_data(payload):
     if not isinstance(rows, list) or len(rows) != n or any(type(i) is not int or i < 1 for i in rows):
         raise ValueError("Invalid original source rows")
     d["source_rows"] = tuple(rows)
+    if d["weights"] is not None:
+        d["weights"] = _vector(d["weights"], "weights")
+        if len(d["weights"]) != n or np.any(d["weights"] <= 0):
+            raise ValueError("Invalid project weights")
     for key in ("name", "suction_type", "suction_unit", "water_content_kind"):
         if not isinstance(d[key], str):
             raise ValueError(f"Invalid {key}")
@@ -130,7 +139,7 @@ def _load_fit(payload, data, model_id):
     if not isinstance(payload, dict):
         raise ValueError("Invalid fit result fields")
     all_fields = {f.name for f in fields(FitResult)}
-    added_defaults = {
+    de_defaults = {
         "de_success": None,
         "de_message": "",
         "de_nit": 0,
@@ -141,12 +150,27 @@ def _load_fit(payload, data, model_id):
         "trf_nfev": 0,
         "optimizer_options": {},
     }
-    legacy_fields = all_fields - set(added_defaults)
-    if set(payload) == legacy_fields:
+    robust_defaults = {
+        "loss": "linear",
+        "f_scale": None,
+        "weighting": "none",
+        "weight_min": None,
+        "weight_max": None,
+        "objective_cost": None,
+        "de_best_cost": None,
+        "trf_final_cost": None,
+    }
+    v1_fields = all_fields - set(de_defaults) - set(robust_defaults)
+    v2_fields = all_fields - set(robust_defaults)
+    if set(payload) == all_fields:
         d = dict(payload)
-        d.update(added_defaults)
-    elif set(payload) == all_fields:
+    elif set(payload) == v2_fields:
         d = dict(payload)
+        d.update(robust_defaults)
+    elif set(payload) == v1_fields:
+        d = dict(payload)
+        d.update(de_defaults)
+        d.update(robust_defaults)
     else:
         raise ValueError("Invalid fit result fields")
     if d["model_id"] != model_id:
@@ -175,6 +199,9 @@ def _load_fit(payload, data, model_id):
     if not isinstance(names,list) or set(names) != specs-set(fixed) or len(names) != len(set(names)):
         raise ValueError("Invalid free parameter names")
     d["free_parameter_names"] = tuple(names)
+    d["loss"] = normalize_loss_name(d["loss"])
+    d["weighting"] = normalize_weighting_name(d["weighting"])
+    d["f_scale"] = validate_f_scale(d["f_scale"])
     model.validate_parameters(d["parameters"])
     expected = model.evaluate(h,d["parameters"])
     if not np.allclose(d["predicted"],expected,rtol=1e-10,atol=1e-12):
@@ -182,6 +209,9 @@ def _load_fit(payload, data, model_id):
     if not np.allclose(d["residuals"],d["predicted"]-theta,rtol=1e-10,atol=1e-12):
         raise ValueError("Stored residuals are inconsistent")
     metrics = calculate_metrics(theta,d["predicted"],len(names))
+    if d["loss"] != "linear" or d["weighting"] != "none":
+        for key in ("AIC", "AICc", "BIC", "AIC_SWRC"):
+            metrics[key] = None
     if not isinstance(d["metrics"],dict) or set(d["metrics"]) != set(metrics):
         raise ValueError("Invalid metrics fields")
     for key, expected in metrics.items():
@@ -208,6 +238,12 @@ def _load_fit(payload, data, model_id):
         raise ValueError("Invalid DE best SSE")
     if not isinstance(d["optimizer_options"], dict):
         raise ValueError("Invalid optimizer options")
+    for key in ("weight_min", "weight_max", "objective_cost", "de_best_cost", "trf_final_cost"):
+        value = d[key]
+        if value is not None and (type(value) not in (int, float) or not math.isfinite(value) or value < 0):
+            raise ValueError(f"Invalid fit diagnostic: {key}")
+    if d["weighting"] == "wls" and data.weights is None:
+        raise ValueError("WLS fit result requires project observation weights")
     return FitResult(**d)
 
 
@@ -215,7 +251,7 @@ def _restore(payload):
     if not isinstance(payload,dict) or payload.get("format") != FORMAT:
         raise ValueError("Not a SWRC Fit project")
     schema_version = payload.get("schema_version")
-    if type(schema_version) is not int or schema_version not in (1, SCHEMA_VERSION):
+    if type(schema_version) is not int or schema_version not in (1, 2, SCHEMA_VERSION):
         raise ValueError("Unsupported project schema version")
     data = _load_data(payload["data"])
     if payload["ranking_metric"] not in RANKING_METRICS:
@@ -262,6 +298,11 @@ def _restore(payload):
         if not isinstance(payload[k],str):
             raise ValueError(f"Invalid project {k}")
     optimizer = normalize_optimizer_name(payload.get("optimizer", "multi_start_trf"))
+    loss = normalize_loss_name(payload.get("loss", "linear"))
+    weighting = normalize_weighting_name(payload.get("weighting", "none"))
+    f_scale = validate_f_scale(payload.get("f_scale"))
+    if weighting == "wls" and data.weights is None:
+        raise ValueError("WLS 项目缺少实验权重数据。")
     raw_de_options = payload.get("de_options", {})
     raw_trf_options = payload.get("trf_options", {})
     de_options = normalize_de_options(raw_de_options) if optimizer in ("de", "de_trf") else {}
@@ -273,6 +314,7 @@ def _restore(payload):
         data, tuple(entries), payload["ranking_metric"],
         payload["n_starts"], payload["random_seed"],
         optimizer=optimizer, de_options=de_options, trf_options=trf_options,
+        loss=loss, f_scale=f_scale, weighting=weighting,
     )
     return SWRCProject(payload["name"],payload["saved_at"],comparison,settings,
                        plot_options,payload["notes"])
@@ -296,6 +338,9 @@ def save_project(comparison, path, *, name=None, notes="", parameter_settings=No
         "optimizer": comparison.optimizer,
         "de_options": comparison.de_options,
         "trf_options": comparison.trf_options,
+        "loss": getattr(comparison, "loss", "linear"),
+        "f_scale": getattr(comparison, "f_scale", None),
+        "weighting": getattr(comparison, "weighting", "none"),
         "entries": [{"model_id":e.model_id,"model_name":e.model_name,
                      "result":_fit_payload(e.result),"error":e.error} for e in comparison.entries],
         "parameter_settings": parameter_settings if parameter_settings is not None else {},

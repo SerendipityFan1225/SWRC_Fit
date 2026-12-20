@@ -58,6 +58,9 @@ class SWRCData:
 
     warnings: tuple[str, ...]
 
+    # Optional positive relative observation weights for WLS fitting.
+    weights: np.ndarray | None = None
+
     @property
     def n_points(self):
 
@@ -267,6 +270,7 @@ def load_swrc_data(
     dry_density=None,
     particle_density=None,
     water_density=1.0,
+    weight_column=None,
 ):
     """
     从 CSV 或 XLSX 文件导入实验数据。
@@ -406,6 +410,13 @@ def load_swrc_data(
             f"找不到含水率列：{water_content_column}"
         )
 
+    if weight_column is not None:
+        weight_column = str(weight_column).strip()
+        if not weight_column or weight_column not in headers:
+            raise ValueError(f"找不到权重列：{weight_column}")
+        if weight_column in (suction_column, water_content_column):
+            raise ValueError("权重列不能与吸力列或含水率列相同。")
+
     suction_index = headers.index(
         suction_column
     )
@@ -413,6 +424,7 @@ def load_swrc_data(
     water_index = headers.index(
         water_content_column
     )
+    weight_index = headers.index(weight_column) if weight_column is not None else None
 
     # 提取原始实验数据
 
@@ -421,6 +433,7 @@ def load_swrc_data(
     raw_water = []
 
     source_rows = []
+    observation_weights = [] if weight_index is not None else None
 
     for row_number, row in enumerate(
         rows[1:],
@@ -464,6 +477,13 @@ def load_swrc_data(
         raw_water.append(water)
 
         source_rows.append(row_number)
+
+        if weight_index is not None:
+            weight_value = row[weight_index] if weight_index < len(row) else None
+            weight = _parse_number(weight_value, row_number, weight_column)
+            if weight <= 0:
+                raise ValueError(f"第 {row_number} 行，{weight_column} 列权重必须大于 0。")
+            observation_weights.append(weight)
 
     if not raw_suction:
 
@@ -556,4 +576,6 @@ def load_swrc_data(
         water_density=water_density,
 
         warnings=tuple(warnings),
+
+        weights=None if observation_weights is None else _readonly_array(observation_weights),
     )
