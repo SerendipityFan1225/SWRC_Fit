@@ -25,7 +25,7 @@ SWRC Fit 是基于 Python 和 PySide6 开发的土水特征曲线多模型拟合
 | Item / 项目 | Description / 说明 |
 |---|---|
 | Software / 软件名称 | SWRC Fit |
-| Current Public Release / 当前公开版本 | v0.2.0 |
+| Current Public Release / 当前公开版本 | v0.3.0 |
 | Application / 应用领域 | Geotechnical Engineering, Unsaturated Soil Mechanics, Soil Physics |
 | Programming Language / 编程语言 | Python |
 | GUI Framework / 图形界面 | PySide6 |
@@ -38,9 +38,9 @@ SWRC Fit 是基于 Python 和 PySide6 开发的土水特征曲线多模型拟合
 
 ### Classical SWRC Models | 经典土水特征曲线模型
 
-The current public release (v0.2.0) includes ten classical soil-water retention models.
+The current public release (v0.3.0) includes ten classical soil-water retention models.
 
-当前公开版本 v0.2.0 包含以下十种经典土水特征曲线模型。
+当前公开版本 v0.3.0 包含以下十种经典土水特征曲线模型。
 
 | ID | Model | 模型名称 |
 |---|---|---|
@@ -96,12 +96,16 @@ The availability of each model depends on the installed software version.
 - Differential Evolution (DE) global optimization (v0.2.0).
 - Differential Evolution and Trust Region Reflective (DE–TRF) hybrid optimization (v0.2.0).
 - Extended optimization diagnostics (v0.2.0).
+- Robust loss functions: Soft-L1, Huber, and Cauchy (v0.3.0).
+- Weighted Least Squares (WLS) (v0.3.0).
+- Weighted robust fitting, including WLS + Soft-L1 (v0.3.0).
+- Robust global–local hybrid optimization (v0.3.0).
 
-支持非线性最小二乘拟合、单模型及多模型拟合、参数初值设置、参数上下限约束、固定参数及多起点优化。v0.2.0 新增差分进化（DE）全局优化、差分进化与信赖域反射（DE–TRF）混合优化及扩展优化诊断功能。
+支持非线性最小二乘拟合、单模型及多模型拟合、参数初值设置、参数上下限约束、固定参数及多起点优化。v0.2.0 新增差分进化（DE）全局优化、差分进化与信赖域反射（DE–TRF）混合优化及扩展优化诊断功能。v0.3.0 新增 Soft-L1、Huber 和 Cauchy 鲁棒损失函数、加权最小二乘（WLS）、加权鲁棒拟合（包括 WLS + Soft-L1）及鲁棒全局–局部混合优化。
 
-Additional optimization algorithms, robust loss functions, and weighted least-squares methods have been implemented in later local versions.
+Additional global and local optimization algorithms have been implemented in later local versions and will become publicly available in subsequent releases.
 
-更多优化算法、鲁棒损失函数及加权最小二乘方法已经在后续本地版本中开发，将随对应版本发布。
+更多全局优化和局部优化算法已经在后续本地版本中开发，将随对应版本发布。
 
 ### 3.3 Model Evaluation | 模型评价
 
@@ -143,15 +147,15 @@ Windows 免安装版本可通过 GitHub Releases 下载。
 
 **[Download the Latest Release / 下载最新版本](https://github.com/SerendipityFan1225/SWRC_Fit/releases/latest)**
 
-Current public release / 当前公开版本：**v0.2.0**
+Current public release / 当前公开版本：**v0.3.0**
 
-- [Windows x64 portable ZIP / Windows x64 免安装压缩包](https://github.com/SerendipityFan1225/SWRC_Fit/releases/download/v0.2.0/SWRC_Fit_v0.2.0_Windows_x64.zip)
-- [v0.2.0 Release Notes / v0.2.0 版本说明](https://github.com/SerendipityFan1225/SWRC_Fit/releases/tag/v0.2.0)
+- [Windows x64 portable ZIP / Windows x64 免安装压缩包](https://github.com/SerendipityFan1225/SWRC_Fit/releases/download/v0.3.0/SWRC_Fit_v0.3.0_Windows_x64.zip)
+- [v0.3.0 Release Notes / v0.3.0 版本说明](https://github.com/SerendipityFan1225/SWRC_Fit/releases/tag/v0.3.0)
 
-SHA256 (v0.2.0 Windows x64 ZIP):
+SHA256 (v0.3.0 Windows x64 ZIP):
 
 ```text
-7ceab975fc27c9d22261b92dc763d8808905edbab85241dfbd16be39e138d2c3
+12e44324e67f34cda2d96936d6646176f0b2e6b0e4795be844a637e818caa65b
 ```
 
 ### Installation Instructions | 使用方法
@@ -261,8 +265,28 @@ Only versions officially published on GitHub Releases are listed in this section
 
 | Version | Status | Main Features | Download |
 |---|---|---|---|
-| v0.2.0 | Released (Latest) | DE global optimization, DE–TRF hybrid optimization, and extended optimization diagnostics | [Download](https://github.com/SerendipityFan1225/SWRC_Fit/releases/tag/v0.2.0) |
+| v0.3.0 | Released (Latest) | Robust loss functions, weighted least squares (WLS), and weighted robust fitting | [Download](https://github.com/SerendipityFan1225/SWRC_Fit/releases/tag/v0.3.0) |
+| v0.2.0 | Released | DE global optimization, DE–TRF hybrid optimization, and extended optimization diagnostics | [Download](https://github.com/SerendipityFan1225/SWRC_Fit/releases/tag/v0.2.0) |
 | v0.1.0 | Released | Initial SWRC fitting platform with 10 classical models | [Download](https://github.com/SerendipityFan1225/SWRC_Fit/releases/tag/v0.1.0) |
+
+### v0.3.0 — Robust Optimization and Weighted Least Squares | 鲁棒优化与加权最小二乘
+
+- Soft-L1 loss.
+- Huber loss.
+- Cauchy loss.
+- Robust global–local hybrid optimization.
+- Weighted Least Squares (WLS).
+- Weighted robust fitting, including WLS + Soft-L1.
+
+新增 Soft-L1、Huber 和 Cauchy 鲁棒损失函数、加权最小二乘（WLS）、加权鲁棒拟合（包括 WLS + Soft-L1），并完善鲁棒全局–局部混合优化方法。
+
+Release validation / 发布验收：
+
+- 176 automated tests and 45 subtests passed.
+- Windows x64 executable build and automated self-test passed.
+- Manual application acceptance and download-and-run verification completed.
+
+已完成 176 项自动化测试及 45 项子测试、Windows x64 EXE 打包与自动自检、软件使用验收及公开发布包下载运行验收。
 
 ### v0.2.0 — Global–Local Hybrid Optimization | 全局–局部混合优化
 
@@ -290,23 +314,11 @@ The following versions have been developed locally but have not yet been officia
 
 | Version | Main Development | Status |
 |---|---|---|
-| v0.3.0 | Robust loss functions and weighted least squares (WLS) | Pending Release |
 | v0.3.1 | Extended global and local optimization algorithms | Windows Build Validated |
 | v0.4.0 | Extended full-range SWRC model library | Pending Release |
 | v0.5.0 | User-defined SWRC model system and GUI integration improvements | Windows Build Validated |
 
 ### Version Development Summary | 版本开发内容
-
-**v0.3.0 — Robust Optimization and Weighted Least Squares**
-
-- Soft-L1 loss.
-- Huber loss.
-- Cauchy loss.
-- Robust global–local hybrid optimization.
-- Weighted Least Squares (WLS).
-- Weighted robust fitting.
-
-鲁棒损失函数、加权最小二乘及其组合优化方法。
 
 **v0.3.1 — Extended Optimization Algorithms**
 
@@ -444,11 +456,11 @@ If SWRC Fit is used in academic research, please acknowledge the software and sp
 
 如果在科研工作或学术论文中使用 SWRC Fit，请注明软件名称、使用版本及项目地址。
 
-Suggested software reference (v0.2.0 example; replace the version with the version actually used):
+Suggested software reference (v0.3.0 example; replace the version with the version actually used):
 
-建议引用格式（以 v0.2.0 为例，实际引用应注明所使用的版本）：
+建议引用格式（以 v0.3.0 为例，实际引用应注明所使用的版本）：
 
-SerendipityFan1225. SWRC Fit: Soil-Water Retention Curve Fitting and Analysis Software. Version 0.2.0. GitHub.
+SerendipityFan1225. SWRC Fit: Soil-Water Retention Curve Fitting and Analysis Software. Version 0.3.0. GitHub.
 
 https://github.com/SerendipityFan1225/SWRC_Fit
 
