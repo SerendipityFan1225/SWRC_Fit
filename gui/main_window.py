@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from PySide6.QtCore import Qt, QThread, Signal, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout,
-    QGroupBox, QLabel, QPushButton, QListWidget, QListWidgetItem, QComboBox, QSpinBox,
+    QGroupBox, QLabel, QPushButton, QListWidget, QListWidgetItem, QComboBox, QSpinBox, QDoubleSpinBox,
     QTableWidget, QTableWidgetItem, QHeaderView, QTabWidget, QSplitter, QScrollArea,
     QFileDialog, QMessageBox, QProgressBar, QPlainTextEdit, QAbstractItemView)
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
@@ -29,12 +29,14 @@ class FitThread(QThread):
     failed = Signal(str)
 
     def __init__(self, data, ids, settings, starts, seed, rank,
-                 optimizer="multi_start_trf", de_options=None, trf_options=None, parent=None):
+                 optimizer="multi_start_trf", de_options=None, trf_options=None,
+                 loss="linear", f_scale=None, weighting="none", parent=None):
         super().__init__(parent)
         self.args = (data, ids)
         self.kwargs = dict(parameter_settings=settings or None, n_starts=starts,
                            random_seed=seed, rank_by=rank, optimizer=optimizer,
-                           de_options=de_options, trf_options=trf_options)
+                           de_options=de_options, trf_options=trf_options,
+                           loss=loss, f_scale=f_scale, weighting=weighting)
 
     def run(self):
         try:
@@ -141,12 +143,21 @@ class MainWindow(QMainWindow):
         self.de_popsize = QSpinBox(); self.de_popsize.setRange(4, 100); self.de_popsize.setValue(10)
         self.de_maxiter = QSpinBox(); self.de_maxiter.setRange(1, 10000); self.de_maxiter.setValue(200)
         self.seed = QSpinBox(); self.seed.setRange(0, 2147483647); self.seed.setValue(42)
+        self.loss = QComboBox(); add_options(self.loss, [("Linear（普通最小二乘）", "linear"),
+            ("Soft-L1（鲁棒）", "soft_l1"), ("Huber（鲁棒）", "huber"), ("Cauchy（鲁棒）", "cauchy")])
+        self.fscale_mode = QComboBox(); add_options(self.fscale_mode, [("自动估计（MAD）", "auto"), ("手动设置", "manual")])
+        self.fscale_value = QDoubleSpinBox(); self.fscale_value.setDecimals(8); self.fscale_value.setRange(1e-8, 1.0); self.fscale_value.setSingleStep(0.001); self.fscale_value.setValue(0.005); self.fscale_value.setToolTip("鲁棒损失尺度，单位为体积含水率小数；自动模式在优化开始前按初始加权残差 MAD 估计一次。")
+        self.weighting = QComboBox(); add_options(self.weighting, [("等权重", "none"), ("WLS（使用导入权重列）", "wls")]); self.weighting.setToolTip("WLS 需要在导入 CSV/Excel 时指定一列有限正权重。")
         self.rank = QComboBox(); add_options(self.rank, [(k,k) for k in RANKING_METRICS]); set_choice(self.rank,"AICc")
         form.addRow("优化算法", self.optimizer)
         form.addRow("多起点次数", self.starts)
         form.addRow("DE 种群倍率", self.de_popsize)
         form.addRow("DE 最大迭代", self.de_maxiter)
         form.addRow("随机种子", self.seed)
+        form.addRow("损失函数", self.loss)
+        form.addRow("鲁棒尺度模式", self.fscale_mode)
+        form.addRow("f_scale", self.fscale_value)
+        form.addRow("残差权重", self.weighting)
         form.addRow("排名指标",self.rank)
         self.fit_button = QPushButton("开始拟合 / 模型比较"); self.fit_button.setMinimumHeight(38)
         self.fit_button.setStyleSheet("QPushButton {font-weight:bold; background:#176d82; color:white; border-radius:5px;} QPushButton:disabled {background:#9ba9ac;}")
@@ -154,7 +165,7 @@ class MainWindow(QMainWindow):
         sidebar_layout.addWidget(self.fit_button)
         self.progress = QProgressBar(); self.progress.setRange(0,0); self.progress.hide(); sidebar_layout.addWidget(self.progress)
         side.addStretch()
-        self.observations = table(["原始行号","原始吸力","原始含水率","吸力 (kPa)","体积含水率"])
+        self.observations = table(["原始行号","原始吸力","原始含水率","吸力 (kPa)","体积含水率","WLS 权重"])
         self.tabs.addTab(self.observations,"实验数据")
         self.result_label = QLabel("尚未计算")
         self.summary = table(["排名","模型","状态","N","参数数","R²","RMSE","MAE","MBE","SSE","AIC","AICc","BIC","AIC_SWRC","说明"])
@@ -199,6 +210,10 @@ class MainWindow(QMainWindow):
         self.starts.valueChanged.connect(self._invalidate); self.seed.valueChanged.connect(self._invalidate)
         self.de_popsize.valueChanged.connect(self._invalidate); self.de_maxiter.valueChanged.connect(self._invalidate)
         self.optimizer.currentIndexChanged.connect(self._optimizer_changed)
+        self.loss.currentIndexChanged.connect(self._objective_changed)
+        self.fscale_mode.currentIndexChanged.connect(self._objective_changed)
+        self.fscale_value.valueChanged.connect(self._invalidate)
+        self.weighting.currentIndexChanged.connect(self._objective_changed)
         self.editor_model.currentIndexChanged.connect(self._populate_editor)
         self.editor.cellChanged.connect(self._edit_changed)
         self.editor.currentCellChanged.connect(self._parameter_selected)
@@ -207,6 +222,7 @@ class MainWindow(QMainWindow):
         for control in (self.lang,self.scale,self.axis,self.unit,self.theta_unit):
             control.currentIndexChanged.connect(self._plot_changed)
         self._update_optimizer_controls()
+        self._update_objective_controls()
         self._enable()
 
     def _update_optimizer_controls(self):
@@ -214,6 +230,22 @@ class MainWindow(QMainWindow):
         self.starts.setEnabled(is_trf)
         self.de_popsize.setEnabled(not is_trf)
         self.de_maxiter.setEnabled(not is_trf)
+
+    def _update_objective_controls(self):
+        robust = self.loss.currentData() != "linear"
+        manual = self.fscale_mode.currentData() == "manual"
+        self.fscale_mode.setEnabled(robust)
+        self.fscale_value.setEnabled(robust and manual)
+        if (robust or self.weighting.currentData() == "wls") and self.rank.currentData() in ("AIC", "AICc", "BIC", "AIC_SWRC"):
+            self.loading = True
+            try:
+                set_choice(self.rank, "RMSE")
+            finally:
+                self.loading = False
+
+    def _objective_changed(self, *args):
+        self._update_objective_controls()
+        self._invalidate()
 
     def _optimizer_changed(self, *args):
         self._update_optimizer_controls()
@@ -276,6 +308,8 @@ class MainWindow(QMainWindow):
     def set_data(self,data):
         self.loading = True
         self.data = data; self.comparison = None; self.raw_settings = {}
+        if getattr(data, "weights", None) is None:
+            set_choice(self.weighting, "none")
         self.visible_plot_ids = None
         self.project_path = None; self.project_name = data.name; self.project_notes = ""; self.dirty = True
         self._check_all(Qt.CheckState.Checked)
@@ -286,7 +320,11 @@ class MainWindow(QMainWindow):
     def _show_data(self):
         d = self.data
         self.data_label.setText(f"{d.name}\n{len(d.theta)} 个数据点 · {d.suction_type_name}\n原始单位：{d.suction_unit} / {d.water_content_kind}\n警告：{len(d.warnings)} 条（见诊断）")
-        fill(self.observations,list(zip(d.source_rows,d.raw_suction,d.raw_water_content,d.suction_kpa,d.theta)))
+        weights = getattr(d, "weights", None)
+        rows = []
+        for i, values in enumerate(zip(d.source_rows,d.raw_suction,d.raw_water_content,d.suction_kpa,d.theta)):
+            rows.append(tuple(values) + (None if weights is None else float(weights[i]),))
+        fill(self.observations, rows)
 
     def _populate_editor(self):
         self._editor_id = self.editor_model.currentData()
@@ -334,6 +372,12 @@ class MainWindow(QMainWindow):
 
     def _rerank(self):
         if self.loading: return
+        if (self.loss.currentData() != "linear" or self.weighting.currentData() == "wls") and self.rank.currentData() in ("AIC", "AICc", "BIC", "AIC_SWRC"):
+            self.loading = True
+            try: set_choice(self.rank, "RMSE")
+            finally: self.loading = False
+            self.statusBar().showMessage("鲁棒/WLS 拟合不使用常规高斯信息准则，排名指标已切换为 RMSE。")
+            return
         if self.data is not None: self.dirty = True
         if self.comparison is not None:
             self.comparison = replace(self.comparison,ranking_metric=self.rank.currentData()); self._show_results()
@@ -351,10 +395,19 @@ class MainWindow(QMainWindow):
                 describe_parameters(model_id,self.data.suction_kpa,self.data.theta,controls)
         except Exception as exc: self._error("参数设置无效",exc); return
         optimizer = self.optimizer.currentData()
+        loss = self.loss.currentData()
+        weighting = self.weighting.currentData()
+        if weighting == "wls" and getattr(self.data, "weights", None) is None:
+            self._error("缺少 WLS 权重", "当前数据没有导入权重列。请重新导入 CSV/Excel，并在导入窗口选择‘权重列（可选，WLS）’。")
+            return
+        if (loss != "linear" or weighting == "wls") and self.rank.currentData() in ("AIC", "AICc", "BIC", "AIC_SWRC"):
+            set_choice(self.rank, "RMSE")
+        f_scale = self.fscale_value.value() if loss != "linear" and self.fscale_mode.currentData() == "manual" else None
         de_options = {"popsize": self.de_popsize.value(), "maxiter": self.de_maxiter.value()} if optimizer == "de_trf" else None
         trf_options = {"max_nfev": 3000} if optimizer == "de_trf" else None
         self.worker = FitThread(self.data,ids,settings,self.starts.value(),self.seed.value(),
-                                self.rank.currentData(),optimizer,de_options,trf_options,self)
+                                self.rank.currentData(),optimizer,de_options,trf_options,
+                                loss,f_scale,weighting,self)
         self.worker.completed.connect(self._fit_completed); self.worker.failed.connect(self._fit_failed)
         self.worker.finished.connect(self._fit_finished)
         self._enable(); self.statusBar().showMessage("正在后台拟合，请稍候……"); self.worker.start()
@@ -392,16 +445,17 @@ class MainWindow(QMainWindow):
                               "`xtol` termination condition is satisfied.":"参数变化量收敛 (xtol)",
                               "Both `ftol` and `xtol` termination conditions are satisfied.":"目标函数与参数变化量收敛 (ftol / xtol)"}.get(message,message)
                 diagnostics.append(f"{e.model_id.upper()}：{e.result.algorithm}；{translated}")
+                diagnostics.append(f"  目标函数：{e.result.loss}；权重：{e.result.weighting}；f_scale：{fmt(e.result.f_scale)}；归一化权重范围：{fmt(e.result.weight_min)}～{fmt(e.result.weight_max)}；objective cost：{fmt(e.result.objective_cost)}")
                 if e.result.de_success is not None:
                     diagnostics.append(
                         f"  DE：{'收敛' if e.result.de_success else '达到迭代上限/未收敛'}；"
                         f"迭代 {e.result.de_nit}；函数评估 {e.result.de_nfev}；"
-                        f"DE 最优 SSE {fmt(e.result.de_best_sse)}"
+                        f"DE 最优原始 SSE {fmt(e.result.de_best_sse)}；DE cost {fmt(e.result.de_best_cost)}"
                     )
                 if e.result.algorithm == "DE + TRF":
                     diagnostics.append(
                         f"  TRF：{'收敛' if e.result.trf_success else '未收敛'}；"
-                        f"函数评估 {e.result.trf_nfev}；最终采用："
+                        f"函数评估 {e.result.trf_nfev}；TRF cost {fmt(e.result.trf_final_cost)}；最终采用："
                         f"{e.result.optimizer_options.get('selected_stage', 'DE/TRF 比较')}"
                     )
                 elif e.result.algorithm == "Multi-start TRF":
@@ -494,9 +548,17 @@ class MainWindow(QMainWindow):
             self.de_popsize.setValue(int(project.comparison.de_options.get("popsize", 10)))
             self.de_maxiter.setValue(int(project.comparison.de_options.get("maxiter", 200)))
             set_choice(self.rank,project.comparison.ranking_metric)
+            set_choice(self.loss, project.comparison.loss)
+            set_choice(self.weighting, project.comparison.weighting)
+            if project.comparison.f_scale is None:
+                set_choice(self.fscale_mode, "auto")
+            else:
+                set_choice(self.fscale_mode, "manual")
+                self.fscale_value.setValue(float(project.comparison.f_scale))
             for control, value in [(self.lang,self.options.language),(self.scale,self.options.suction_scale),
                  (self.axis,self.options.suction_axis),(self.unit,self.options.suction_unit),(self.theta_unit,self.options.theta_unit)]: set_choice(control,value)
         finally: self.loading = False
+        self._update_objective_controls()
         self.dirty = False; self._show_data(); self._populate_editor(); self._show_results(); self.tabs.setCurrentIndex(1 if self.comparison else 0)
 
     def open_project(self):
@@ -511,11 +573,19 @@ class MainWindow(QMainWindow):
         if not ids: raise ValueError("至少选择一个模型后保存项目。")
         settings = self.settings(DEFAULT_MODEL_IDS)
         optimizer = self.optimizer.currentData()
+        loss = self.loss.currentData()
+        weighting = self.weighting.currentData()
+        if weighting == "wls" and getattr(self.data, "weights", None) is None:
+            raise ValueError("当前数据没有导入权重列。请重新导入 CSV/Excel，并在导入窗口选择‘权重列（可选，WLS）’。")
+        if (loss != "linear" or weighting == "wls") and self.rank.currentData() in ("AIC", "AICc", "BIC", "AIC_SWRC"):
+            set_choice(self.rank, "RMSE")
+        f_scale = self.fscale_value.value() if loss != "linear" and self.fscale_mode.currentData() == "manual" else None
         de_options = {"popsize": self.de_popsize.value(), "maxiter": self.de_maxiter.value()} if optimizer == "de_trf" else {}
         trf_options = {"max_nfev": 3000} if optimizer == "de_trf" else {"max_nfev": 2000}
         c = self.comparison or ComparisonResult(
             self.data, (), self.rank.currentData(), self.starts.value(), self.seed.value(),
             optimizer=optimizer, de_options=de_options, trf_options=trf_options,
+            loss=loss, f_scale=f_scale, weighting=weighting,
         )
         if not c.entries: settings = {k:settings.get(k,{}) for k in ids}
         save_project(c,path,name=self.project_name,notes=self.project_notes,parameter_settings=settings,
@@ -589,7 +659,7 @@ def smoke_test(window, app):
     from PySide6.QtCore import QEventLoop
     loop = QEventLoop()
     worker = FitThread(data,window.selected_ids(),controls,12,42,"AICc",
-                       "multi_start_trf",None,None,window)
+                       "multi_start_trf",None,None,loss="linear", weighting="none", parent=window)
     worker.completed.connect(window._fit_completed)
     errors = []
     worker.failed.connect(errors.append)

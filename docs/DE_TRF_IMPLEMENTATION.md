@@ -1,4 +1,6 @@
-# SWRC Fit V0.2.0：DE–TRF 优化器实现说明
+# SWRC Fit V0.2.0：DE–TRF 优化器实现说明（历史基线）
+
+> 本文记录 V0.2.0 的初始 DE–TRF 实现。V0.3.0 已扩展为统一损失函数与 WLS 目标；当前实现细节以 `ROBUST_WLS_V0.3.0.md` 和源码为准。
 
 ## 1. 本次范围
 
@@ -40,10 +42,10 @@ DE-based 模式使用 `core.parameters.build_parameter_space()` 生成归一化�
 
 1. 检查数据、模型参数、初值和参数约束。
 2. 使用 Latin hypercube 初始化 DE 种群，并将模型自动初值作为一个初始候选。
-3. DE 执行差分变异、交叉和选择，以 SSE 作为标量适应度。
+3. DE 执行差分变异、交叉和选择，以当前配置的标量目标代价作为适应度（V0.2.0 时为 SSE；V0.3.0 支持鲁棒损失及 WLS）。
 4. 将 DE 最优候选传递给有边界 TRF。
-5. 分别计算 DE 候选和 TRF 候选的 SSE。
-6. 选择 SSE 更小且能产生有限预测值的候选；TRF 失败或变差时保留 DE 候选。
+5. DE 与 TRF 使用同一损失函数、`f_scale` 和（如启用）加权残差。
+6. 按同一个优化目标代价选择有效候选；原始未加权 SSE 另行报告。
 
 DE 的有限迭代不构成数学意义上的全局最优性证明。若 DE 达到最大迭代次数但已产生有效候选，软件保留候选并在诊断中标记 DE 未满足收敛条件。
 
@@ -98,7 +100,7 @@ print(result.optimizer_options["selected_stage"])
 
 `FitResult` 新增 DE/TRF 分阶段状态、迭代数、函数评估次数、DE 最优 SSE 和优化器设置。
 
-`.swrcproj` schema 更新为 v2。旧 schema v1 项目仍可读取；旧项目中不存在的优化诊断字段使用默认值补齐。新项目保存所选优化器及其设置。
+V0.2.0 的 `.swrcproj` schema 为 v2。V0.3.0 将 schema 升级为 v3，兼容 schema v1 和 v2，并保存损失函数、鲁棒尺度、权重列和优化诊断。
 
 Excel/CSV 诊断表增加 DE 和 TRF 的阶段信息。DE 模式下不再把多起点次数报告为实际执行次数。
 

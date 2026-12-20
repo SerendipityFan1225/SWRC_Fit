@@ -104,7 +104,7 @@ def main():
             qt_stream = None
         os.environ.pop("QT_DEBUG_PLUGINS", None)
         app.setApplicationName("SWRC Fit")
-        app.setApplicationVersion("0.1.0")
+        app.setApplicationVersion("0.3.0")
         # PNG is supported by Qt without an additional ICO image plugin.
         icon_path = resources / "resources" / "swrc_fit.png"
         if not icon_path.is_file():
